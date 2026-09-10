@@ -1,0 +1,25 @@
+# Secrets — NEVER commit
+.env
+
+# Runtime data (regenerated on the VPS)
+agents/*/data/*.db
+agents/*/data/*.db-wal
+agents/*/data/*.db-shm
+agents/*/data/images/
+agents/*/data/_chat.txt
+agents/*/data/_live_chat.txt
+agents/*/data/inbox/
+
+# WhatsApp capture session (device-specific; never share)
+services/wa-capture/auth/
+
+# Dependencies
+.venv/
+node_modules/
+**/__pycache__/
+*.pyc
+
+# Logs + backups (local artifacts)
+logs/
+backups/*.zip
+headroom_log.csv

@@ -1,0 +1,129 @@
+/**
+ * wa-capture — Baileys WhatsApp capture for the BANK RECEIPTS group.
+ *
+ * WHY BAILEYS: it speaks the WhatsApp multi-device protocol over a WebSocket — NO
+ * headless browser. ~80 MB vs Chrome's ~500 MB. This is what makes live capture
+ * viable on a memory-shared box (and it never "cold-starts" a browser).
+ *
+ * WHAT IT DOES:
+ *  - Persists auth in ./auth (one QR login, then reconnects forever).
+ *  - Watches ONLY the BANK RECEIPTS group.
+ *  - Saves each new image + caption into the bank-receipts agent inbox, appends a
+ *    WhatsApp-export-format line to _live_chat.txt, then (debounced) triggers the
+ *    Python pipeline via run.py.
+ *  - Never sends anything. Reconnects on disconnect. Logs to stdout (NSSM captures).
+ *
+ * Env: WA_GROUP_NAME (default "BANK RECEIPTS"), AGENT_DIR (bank-receipts path),
+ *      PYTHON (python exe), PIPELINE_DEBOUNCE_MS (default 30000).
+ */
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage }
+  from '@whiskeysockets/baileys';
+import qrcode from 'qrcode-terminal';
+import pino from 'pino';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { execFile } from 'child_process';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..', '..');                 // platform root
+const GROUP_NAME = process.env.WA_GROUP_NAME || 'BANK RECEIPTS';
+const AGENT_DIR = process.env.AGENT_DIR || path.join(ROOT, 'agents', 'bank-receipts');
+const PYTHON = process.env.PYTHON || 'python3';
+const DEBOUNCE = parseInt(process.env.PIPELINE_DEBOUNCE_MS || '30000', 10);
+const AUTH_DIR = path.join(__dirname, 'auth');
+const INBOX = path.join(AGENT_DIR, 'data', 'images');
+const LIVE_CHAT = path.join(AGENT_DIR, 'data', '_live_chat.txt');
+
+fs.mkdirSync(INBOX, { recursive: true });
+fs.mkdirSync(AUTH_DIR, { recursive: true });
+
+const log = (...a) => console.log(new Date().toISOString(), '[wa-capture]', ...a);
+
+let targetJid = null;
+let pipelineTimer = null;
+
+function schedulePipeline() {
+  if (pipelineTimer) clearTimeout(pipelineTimer);
+  pipelineTimer = setTimeout(runPipeline, DEBOUNCE);
+}
+
+function runPipeline() {
+  log('triggering pipeline...');
+  execFile(PYTHON, [path.join(AGENT_DIR, 'run.py'), 'pipeline'], { cwd: AGENT_DIR },
+    (err, stdout, stderr) => {
+      if (err) log('pipeline error:', err.message, (stderr || '').slice(-300));
+      else log('pipeline done:', (stdout || '').trim().split('\n').slice(-1)[0]);
+    });
+}
+
+function appendChat(sender, text) {
+  const ts = new Date().toISOString();
+  fs.appendFileSync(LIVE_CHAT, `[${ts}] ${sender}: ${text}\n`);
+}
+
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  const sock = makeWASocket({
+    auth: state,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+    syncFullHistory: false,
+  });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', async (u) => {
+    const { connection, lastDisconnect, qr } = u;
+    if (qr) { log('Scan this QR in WhatsApp -> Linked Devices:'); qrcode.generate(qr, { small: true }); }
+    if (connection === 'open') {
+      log('connected. resolving group', JSON.stringify(GROUP_NAME));
+      try {
+        const groups = await sock.groupFetchAllParticipating();
+        const match = Object.values(groups).find((g) => g.subject === GROUP_NAME);
+        if (match) { targetJid = match.id; log('watching group jid', targetJid); }
+        else log('GROUP NOT FOUND — check WA_GROUP_NAME. Watching none.');
+      } catch (e) { log('group resolve failed:', e.message); }
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const loggedOut = code === DisconnectReason.loggedOut;
+      log('connection closed', code, loggedOut ? '(logged out — delete auth/ and re-scan)' : '(reconnecting)');
+      if (!loggedOut) start();  // auto-reconnect (warm, no browser cold-start)
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages }) => {
+    for (const msg of messages) {
+      try {
+        if (!targetJid || msg.key.remoteJid !== targetJid) continue;   // only BANK RECEIPTS
+        if (msg.key.fromMe) continue;
+        const sender = msg.pushName || msg.key.participant || 'unknown';
+        const m = msg.message || {};
+        const img = m.imageMessage || (m.viewOnceMessage?.message?.imageMessage);
+
+        if (img) {
+          const buf = await downloadMediaMessage(msg, 'buffer', {},
+            { reuploadRequest: sock.updateMediaMessage });
+          const ts = (msg.messageTimestamp || Math.floor(Date.now() / 1000)).toString();
+          const fname = `LIVE-${ts}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+          fs.writeFileSync(path.join(INBOX, fname), buf);
+          appendChat(sender, `<attached: ${fname}>`);
+          if (img.caption) appendChat(sender, img.caption.replace(/\n/g, ' '));
+          log('saved image', fname, img.caption ? `+caption "${img.caption.slice(0,30)}"` : '');
+          schedulePipeline();
+        } else {
+          const text = m.conversation || m.extendedTextMessage?.text;
+          if (text && text.trim()) {
+            appendChat(sender, text.replace(/\n/g, ' '));
+            log('caption:', text.slice(0, 40));
+            schedulePipeline();
+          }
+        }
+      } catch (e) { log('message handler error:', e.message); }
+    }
+  });
+}
+
+log('starting Baileys capture (no browser). auth dir:', AUTH_DIR);
+start().catch((e) => { log('fatal:', e.message); process.exit(1); });

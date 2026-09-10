@@ -1,0 +1,158 @@
+"""Module — OCR receipts with Apple Vision, extract fields, store in `receipts`.
+
+Runs the Swift Vision helper in SMALL BATCHES (memory-safe). For each image:
+  - sha256 (duplicate-screenshot detection, even if renamed)
+  - amount, utr, txn_id, date, time, bank, paid_to  (proven Phase-1 extractor)
+  - app (PhonePe/GPay/Paytm/bank) and a simple confidence score
+Idempotent: an image already in `receipts` is skipped unless --force.
+"""
+import hashlib
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from core.config import load
+from core.db import init_db
+from core.log import get_logger
+
+log = get_logger("ocr")
+OCR_SWIFT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ocr", "ocr.swift")
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_vision(paths):
+    """Call the Swift helper on a batch; return {path: ocr_text}."""
+    cmd = ["swift", OCR_SWIFT] + paths
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=300).stdout
+    blocks, cur, buf = {}, None, []
+    for line in out.split("\n"):
+        if line.startswith("===FILE==="):
+            cur = line.replace("===FILE===", "").strip()
+            buf = []
+        elif line.startswith("===END==="):
+            if cur:
+                blocks[cur] = "\n".join(buf)
+        else:
+            buf.append(line)
+    return blocks
+
+
+def detect_app(T):
+    t = T.lower()
+    if "phonepe" in t or "phon.pe" in t:
+        return "PhonePe"
+    if "google pay" in t or "gpay" in t or "@ok" in t:
+        return "GPay"
+    if "paytm" in t:
+        return "Paytm"
+    if "bhim" in t:
+        return "BHIM"
+    return "bank/other"
+
+
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "june": 6,
+           "jul": 7, "july": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10,
+           "nov": 11, "dec": 12}
+
+
+def _norm_date(day, mon, year):
+    m = _MONTHS.get(mon.lower()[:4]) or _MONTHS.get(mon.lower()[:3])
+    if not m:
+        return None
+    try:
+        return "%s-%02d-%02d" % (year, m, int(day))
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_fields(fname, T, cfg):
+    out = {"file": fname, "ocr_text": T}
+    m = re.search(r"UTR[:\s]*([0-9]{10,14})", T, re.I)
+    out["utr"] = m.group(1) if m else None
+    m = re.search(r"\b(T\d{18,25})\b", T)
+    out["txn_id"] = m.group(1) if m else None
+
+    # amount: comma-grouped or <=6 digit, sign rendered as . · ₹ R 7 *
+    cands = []
+    for m in re.finditer(r"(?:[\u00b7\u20b9R7*]|Rs\.?)\s?([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{2,6})", T):
+        raw = m.group(1)
+        val = int(raw.replace(",", ""))
+        if "," in raw or val <= 999999:
+            cands.append((val, "," in raw))
+    if cands:
+        grouped = [v for v, g in cands if g]
+        pool = grouped if grouped else [v for v, _ in cands]
+        from collections import Counter
+        out["amount"] = Counter(pool).most_common(1)[0][0]
+    else:
+        out["amount"] = None
+
+    m = re.search(r"(\d{1,2})\s+([A-Za-z]{3,5})\.?\s+(20\d{2})", T)
+    out["rcpt_date"] = _norm_date(m.group(1), m.group(2), m.group(3)) if m else None
+    m = re.search(r"(\d{1,2}:\d{2}\s*[ap]m)", T, re.I)
+    out["rcpt_time"] = m.group(1) if m else None
+    m = re.search(r"Powered by\s*\n?.*?([A-Z][A-Z ]{2,20}BANK)", T, re.I | re.S)
+    bank = m.group(1).strip() if m else None
+    fixes = cfg.get("ocr", "bank_name_fixes") or {}
+    if bank and bank in fixes:
+        bank = fixes[bank]
+    out["bank"] = bank
+    m = re.search(r"Paid to\s*\n(?:[A-Z]{2}\s*\n)?([A-Z][A-Za-z0-9 &.]{2,40})", T)
+    out["paid_to"] = m.group(1).strip() if m else None
+    out["app"] = detect_app(T)
+
+    # confidence: fraction of key fields present
+    keys = [out["amount"], out["utr"] or out["txn_id"], out["rcpt_date"]]
+    out["ocr_confidence"] = round(sum(1 for k in keys if k) / len(keys), 2)
+    return out
+
+
+def ocr_batch(conn, cfg, image_dir, limit=30, batch=10, force=False):
+    imgs = sorted(f for f in os.listdir(image_dir) if f.lower().endswith(".jpg"))
+    cur = conn.cursor()
+    done = {r["file"] for r in conn.execute("SELECT file FROM receipts")} if not force else set()
+    todo = [f for f in imgs if f not in done][:limit]
+    processed = 0
+    for i in range(0, len(todo), batch):
+        chunk = todo[i:i + batch]
+        paths = [os.path.join(image_dir, f) for f in chunk]
+        blocks = run_vision(paths)
+        for path, text in blocks.items():
+            fname = os.path.basename(path)
+            fields = parse_fields(fname, text, cfg)
+            cur.execute(
+                "INSERT OR REPLACE INTO receipts(file,sha256,ocr_text,amount,utr,txn_id,"
+                "paid_to,bank,rcpt_date,rcpt_time,ocr_confidence,app) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (fname, sha256(path), text, fields["amount"], fields["utr"], fields["txn_id"],
+                 fields["paid_to"], fields["bank"], fields["rcpt_date"], fields["rcpt_time"],
+                 fields["ocr_confidence"], fields["app"]))
+            processed += 1
+        conn.commit()
+        log.info("OCR batch %d-%d done (%d receipts)", i + 1, i + len(chunk), processed)
+    return processed, len(todo)
+
+
+if __name__ == "__main__":
+    cfg = load()
+    conn = init_db(cfg.path("database"))
+    image_dir = os.path.join(os.path.dirname(cfg.path("database")), "images")
+    limit = int(sys.argv[1]) if len(sys.argv) > 1 else 30
+    n, total = ocr_batch(conn, cfg, image_dir, limit=limit)
+    print(f"OCR processed {n} receipts")
+    lowconf = conn.execute("SELECT COUNT(*) FROM receipts WHERE ocr_confidence < ?",
+                           (cfg.get("thresholds", "ocr_min_confidence", default=0.55),)).fetchone()[0]
+    print("low-confidence receipts:", lowconf)
+    print("\n=== sample extracted receipts ===")
+    for r in conn.execute("SELECT file,app,amount,utr,rcpt_date,bank,ocr_confidence "
+                          "FROM receipts ORDER BY id DESC LIMIT 10"):
+        print("  %s app=%-8s Rs%-8s utr=%-13s %s conf=%s" %
+              (r["file"][:22], r["app"], r["amount"], r["utr"], r["rcpt_date"], r["ocr_confidence"]))

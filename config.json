@@ -1,0 +1,14 @@
+{
+  "_comment": "Non-secret platform tunables. Secrets live in .env (not git).",
+  "notifications": {
+    "router_url": "http://127.0.0.1:4100",
+    "group": "cp-auto-update"
+  },
+  "watchdog": {
+    "free_ram_floor_mb": 2048,
+    "sample_secs": 30
+  },
+  "job_object": {
+    "total_cap_mb": 1800
+  }
+}

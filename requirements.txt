@@ -1,0 +1,9 @@
+# Python deps for the agents platform.
+# The core deliberately uses only the standard library (sqlite3, urllib, http.server,
+# json, re) so the venv is tiny and starts fast — important on a shared box.
+#
+# Add real deps here as agents need them, e.g.:
+#   pytesseract        # only if using Tesseract OCR instead of Windows.Media.Ocr
+#   fastapi + uvicorn  # only if pipeline-api outgrows http.server
+#
+# (empty = stdlib only)

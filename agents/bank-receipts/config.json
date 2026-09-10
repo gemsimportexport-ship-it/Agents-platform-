@@ -1,0 +1,75 @@
+{
+  "_comment": "All tunable values live here — NO hardcoding in code. Learned from Phase 1 real data.",
+
+  "paths": {
+    "database": "data/bank_receipts.db",
+    "chat_export_dir": "",
+    "chat_txt": "_chat.txt",
+    "zoho_credentials": "/Users/vishalahuja/.kiro/crew/workspace/zoho-cp-sync/config/zoho_credentials.json"
+  },
+
+  "bank_accounts": {
+    "_comment": "caption code -> Zoho deposit-to account name (confirmed in Phase 1)",
+    "13049": "HDFC BANK NEETU 13049",
+    "1704": "ICICI OD (1704)",
+    "7471": "AKASH SBI (7471)",
+    "1183": "AKASH 1183 TRANSFER A/C",
+    "1215": "ICICI BANK NEETU AHUJA 1215"
+  },
+
+  "passthrough_accounts": {
+    "_comment": "captions routed here create TWO paired Zoho entries (customer IN + vendor OUT)",
+    "names": ["BANK JOURNAL"]
+  },
+
+  "single_transfer_accounts": {
+    "_comment": "named transfer clearing accounts — usually ONE customer leg, no paired vendor-out required",
+    "names": [
+      "RAHUL BHOLA TRANSFER A/C",
+      "JAGDISH KHATRI TRANSFER A/C",
+      "AKASH 1183 TRANSFER A/C",
+      "HIMANSHU PANJWANI TRANSFER A/C",
+      "HONEY RAJEEV PLAZA TRANNSFER A/C"
+    ]
+  },
+
+  "clustering": {
+    "_comment": "how to group a screenshot + caption + DONE into one payment cluster",
+    "caption_after_image_secs": 900,
+    "done_after_caption_secs": 86400
+  },
+
+  "senders": {
+    "accountants": ["G&G Office Accounts", "Ruchi Kalra Office"],
+    "payers": ["Vishal Ahuja", "Akash Ahuja", "G&G Office 14000"]
+  },
+
+  "done_words": ["done"],
+
+  "non_caption_patterns": {
+    "_comment": "bank-feed import strings that are NOT WhatsApp captions — skip these",
+    "regexes": ["^DEP TFR", "^UPI[- ]", "UPI/CR/", "/SBIN/", "@ok", "@ybl", "@axl"]
+  },
+
+  "thresholds": {
+    "ocr_min_confidence": 0.55,
+    "similar_payment_window_hours": 48,
+    "fuzzy_party_min_score": 0.82
+  },
+
+  "ocr": {
+    "engine": "apple_vision",
+    "bank_name_fixes": {"VYES BANK": "YES BANK"}
+  },
+
+  "notifications": {
+    "channel": "telegram",
+    "router_url": "http://127.0.0.1:4100",
+    "group": "cp-auto-update"
+  },
+
+  "dashboard": {
+    "bind_host": "127.0.0.1",
+    "port": 4200
+  }
+}

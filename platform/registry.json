@@ -1,0 +1,42 @@
+{
+  "_comment": "THE agent registry. Add a new agent by adding an entry here + its folder under agents/. type: 'service' (long-running) | 'scheduled' (fire-and-exit). entrypoint: module:function OR script path relative to platform root. schedule: cron-like (for scheduled) or null (for service). mem_cap_mb: per-agent advisory cap (the Job Object enforces the global one).",
+
+  "agents": [
+    {
+      "name": "demo",
+      "type": "scheduled",
+      "entrypoint": "agents.demo.run:main",
+      "schedule": null,
+      "enabled": true,
+      "mem_cap_mb": 100,
+      "description": "Wiring smoke-test agent"
+    },
+    {
+      "name": "bank-receipts",
+      "type": "service",
+      "entrypoint": "agents.bank-receipts.run:main",
+      "schedule": null,
+      "enabled": true,
+      "mem_cap_mb": 900,
+      "description": "WhatsApp bank-receipt -> Zoho verification pipeline + dashboard"
+    },
+    {
+      "name": "zoho-cp-sync",
+      "type": "scheduled",
+      "entrypoint": "agents.zoho-cp-sync.run:main",
+      "schedule": "30 22 * * *",
+      "enabled": true,
+      "mem_cap_mb": 400,
+      "description": "Nightly Zoho replacement-item cost-price sync"
+    },
+    {
+      "name": "daily-summary",
+      "type": "scheduled",
+      "entrypoint": "agents.bank-receipts.run:daily_summary",
+      "schedule": "0 21 * * *",
+      "enabled": true,
+      "mem_cap_mb": 200,
+      "description": "Daily bank-receipts summary to Telegram"
+    }
+  ]
+}
