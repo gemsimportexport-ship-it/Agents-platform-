@@ -47,30 +47,28 @@ def pipeline_once():
     image_dir = os.path.join(DATA, "images")
     os.makedirs(image_dir, exist_ok=True)
 
-    try:
-        chat = cfg.path("chat_txt")
-        _log.info("step: ingest (%s)", chat)
-        _load_module("ingest").ingest(chat, cfg, conn)
+    def step(name, fn):
+        try:
+            _log.info("step: %s", name)
+            fn()
+        except FileNotFoundError as e:
+            _log.info("step %s skipped (no data yet): %s", name, e)
+        except Exception as e:
+            _log.error("step %s failed: %s", name, e, exc_info=True)
 
-        _log.info("step: parse")
-        _load_module("parse").parse_clusters(conn, cfg)
-
-        _log.info("step: ocr (dir=%s)", image_dir)
-        _load_module("ocr_receipts").ocr_batch(conn, cfg, image_dir, limit=500)
-
-        _log.info("step: link")
-        _load_module("link_receipts").link(conn)
-
-        _log.info("step: verify")
-        _load_module("verify").verify(conn, cfg)
-
-        _log.info("step: dedup")
-        _load_module("dedup").run(conn, cfg)
-
-        _log.info("bank-receipts pipeline complete")
-    except Exception as e:
-        _log.error("pipeline failed: %s", e, exc_info=True)
-        raise
+    chat = cfg.path("chat_txt")
+    step("zoho_cache", lambda: _load_module("zoho_cache").cache_payments(conn, cfg))
+    step("ingest", lambda: _load_module("ingest").ingest(chat, cfg, conn))
+    step("parse", lambda: _load_module("parse").parse_clusters(conn, cfg))
+    imgs = [f for f in os.listdir(image_dir) if f.lower().endswith(".jpg")] if os.path.isdir(image_dir) else []
+    if imgs:
+        step("ocr", lambda: _load_module("ocr_receipts").ocr_batch(conn, cfg, image_dir, limit=500))
+    else:
+        _log.info("step: ocr skipped (no images in %s yet)", image_dir)
+    step("link", lambda: _load_module("link_receipts").link(conn))
+    step("verify", lambda: _load_module("verify").verify(conn, cfg))
+    step("dedup", lambda: _load_module("dedup").run(conn, cfg))
+    _log.info("bank-receipts pipeline complete")
 
 
 def daily_summary():

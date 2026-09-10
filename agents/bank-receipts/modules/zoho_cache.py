@@ -37,6 +37,16 @@ def _open(req, what):
 
 
 def zoho_creds(cfg):
+    # Prefer platform env vars (populated from .env on the VPS); fall back to a file.
+    if os.environ.get("ZOHO_CLIENT_ID"):
+        return {
+            "client_id": os.environ["ZOHO_CLIENT_ID"],
+            "client_secret": os.environ.get("ZOHO_CLIENT_SECRET", ""),
+            "refresh_token": os.environ.get("ZOHO_REFRESH_TOKEN", ""),
+            "organization_id": os.environ.get("ZOHO_ORG_ID", ""),
+            "accounts_domain": os.environ.get("ZOHO_ACCOUNTS_DOMAIN", "https://accounts.zoho.com"),
+            "books_base_url": os.environ.get("ZOHO_BOOKS_BASE_URL", "https://www.zohoapis.com/books/v3"),
+        }
     with open(cfg.path("zoho_credentials")) as f:
         return json.load(f)
 

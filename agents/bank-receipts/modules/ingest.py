@@ -27,6 +27,9 @@ ATTACH_RE = re.compile(r"<attached:\s*([^>]+)>")
 
 
 def parse_chat(path):
+    if not os.path.isfile(path):
+        log.info("no chat file at %s yet — nothing to ingest", path)
+        return []
     raw = open(path, encoding="utf-8").read().replace("\u200e", "").replace("\u200f", "")
     msgs = []
     for ln in raw.split("\n"):
