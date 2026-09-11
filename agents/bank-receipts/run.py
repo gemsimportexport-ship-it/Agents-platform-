@@ -57,7 +57,24 @@ def pipeline_once():
             _log.error("step %s failed: %s", name, e, exc_info=True)
 
     chat = cfg.path("chat_txt")
+    live = os.path.join(DATA, "_live_chat.txt")
+
+    def _merge_live():
+        """Fold new live-capture lines into the master chat file (dedup exact lines)."""
+        if not os.path.isfile(live):
+            return
+        existing = set()
+        if os.path.isfile(chat):
+            existing = set(open(chat, encoding="utf-8").read().splitlines())
+        new = [ln for ln in open(live, encoding="utf-8").read().splitlines()
+               if ln.strip() and ln not in existing]
+        if new:
+            with open(chat, "a", encoding="utf-8") as f:
+                f.write("\n".join(new) + "\n")
+            _log.info("merged %d new live caption lines into chat", len(new))
+
     step("zoho_cache", lambda: _load_module("zoho_cache").cache_payments(conn, cfg))
+    step("merge_live", _merge_live)
     step("ingest", lambda: _load_module("ingest").ingest(chat, cfg, conn))
     step("parse", lambda: _load_module("parse").parse_clusters(conn, cfg))
     imgs = [f for f in os.listdir(image_dir) if f.lower().endswith(".jpg")] if os.path.isdir(image_dir) else []

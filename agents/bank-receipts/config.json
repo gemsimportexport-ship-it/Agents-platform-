@@ -48,7 +48,8 @@
 
   "non_caption_patterns": {
     "_comment": "bank-feed import strings that are NOT WhatsApp captions — skip these",
-    "regexes": ["^DEP TFR", "^UPI[- ]", "UPI/CR/", "/SBIN/", "@ok", "@ybl", "@axl"]
+    "regexes": ["^DEP TFR", "^UPI[- ]", "UPI/CR/", "/SBIN/", "@ok", "@ybl", "@axl",
+                "^Paid using", "phon\\.pe", "Explore the app"]
   },
 
   "thresholds": {

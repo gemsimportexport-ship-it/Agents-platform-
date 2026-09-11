@@ -19,9 +19,13 @@ from core.log import get_logger
 
 log = get_logger("ingest")
 
-# [dd/mm/yy, h:mm:ss<nbsp>AM] Sender: text   (iOS export)
+# [dd/mm/yy, h:mm:ss<nbsp>AM] Sender: text   (iOS export format)
 MSG_RE = re.compile(
     r"^\[(\d{2}/\d{2}/\d{2}), (\d{1,2}:\d{2}:\d{2}[\u202f ]?[AP]M)\] ([^:]+): (.*)$"
+)
+# [2026-09-11T09:11:18.673Z] Sender: text   (live-capture format from wa-capture)
+ISO_RE = re.compile(
+    r"^\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z?)\] ([^:]+): (.*)$"
 )
 ATTACH_RE = re.compile(r"<attached:\s*([^>]+)>")
 
@@ -37,7 +41,12 @@ def parse_chat(path):
         if m:
             msgs.append({"ts": f"{m.group(1)} {m.group(2)}", "sender": m.group(3),
                          "body": m.group(4)})
-        elif msgs:
+            continue
+        mi = ISO_RE.match(ln)
+        if mi:
+            msgs.append({"ts": mi.group(1), "sender": mi.group(2), "body": mi.group(3)})
+            continue
+        if msgs:
             msgs[-1]["body"] += "\n" + ln
     return msgs
 
