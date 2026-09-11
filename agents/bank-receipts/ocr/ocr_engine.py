@@ -32,10 +32,17 @@ def _apple_vision(image_path):
 def _windows_ocr(image_path):
     """VPS prod: Windows.Media.Ocr via a bundled PowerShell helper (WinRT)."""
     ps1 = os.path.join(HERE, "ocr_windows.ps1")
-    out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                          "-File", ps1, "-Image", image_path],
-                         capture_output=True, text=True, timeout=120).stdout
-    return [ln for ln in out.split("\n") if ln.strip()]
+    # use an absolute powershell path (PATH may not carry into the pipeline context)
+    pwsh = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                        "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    if not os.path.isfile(pwsh):
+        pwsh = "powershell"
+    proc = subprocess.run([pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                           "-File", ps1, "-Image", image_path],
+                          capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0 and not proc.stdout.strip():
+        raise RuntimeError(f"windows_ocr failed rc={proc.returncode}: {proc.stderr.strip()[:300]}")
+    return [ln for ln in proc.stdout.split("\n") if ln.strip()]
 
 
 def recognize(image_path, engine="auto"):

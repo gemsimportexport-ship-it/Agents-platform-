@@ -47,7 +47,8 @@ def run_vision(paths):
             lines = engine.recognize(p, engine="auto")
             blocks[p] = "\n".join(lines)
         except Exception as e:
-            blocks[p] = ""  # skip this image, don't crash the batch
+            log.error("OCR failed for %s: %s", _os.path.basename(p), e)
+            blocks[p] = ""
     return blocks
 
 
