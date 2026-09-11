@@ -29,7 +29,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');                 // platform root
 const GROUP_NAME = process.env.WA_GROUP_NAME || 'BANK RECEIPTS';
 const AGENT_DIR = process.env.AGENT_DIR || path.join(ROOT, 'agents', 'bank-receipts');
-const PYTHON = process.env.PYTHON || 'python3';
+// Prefer the platform venv's interpreter (guarantees certifi + correct deps).
+// On Windows: .venv\Scripts\python.exe; POSIX: .venv/bin/python3; else PATH python.
+const _venvWin = path.join(ROOT, '.venv', 'Scripts', 'python.exe');
+const _venvPosix = path.join(ROOT, '.venv', 'bin', 'python3');
+const PYTHON = process.env.PYTHON
+  || (fs.existsSync(_venvWin) ? _venvWin
+      : fs.existsSync(_venvPosix) ? _venvPosix
+      : (process.platform === 'win32' ? 'python' : 'python3'));
 const DEBOUNCE = parseInt(process.env.PIPELINE_DEBOUNCE_MS || '30000', 10);
 const AUTH_DIR = path.join(__dirname, 'auth');
 const INBOX = path.join(AGENT_DIR, 'data', 'images');
