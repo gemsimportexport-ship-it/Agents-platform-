@@ -7,8 +7,8 @@ Backend chosen by config 'ocr.engine' (apple_vision | windows_ocr | auto).
 place the OCR backend is selected — the pipeline calls recognize() and doesn't care.
 """
 import os
-import platform
 import subprocess
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -47,7 +47,9 @@ def _windows_ocr(image_path):
 
 def recognize(image_path, engine="auto"):
     if engine == "auto":
-        engine = "windows_ocr" if platform.system() == "Windows" else "apple_vision"
+        # NB: use sys.platform, NOT the stdlib 'platform' module — this project has
+        # its own top-level 'platform' package that shadows it.
+        engine = "windows_ocr" if sys.platform.startswith("win") else "apple_vision"
     if engine == "apple_vision":
         return _apple_vision(image_path)
     if engine == "windows_ocr":

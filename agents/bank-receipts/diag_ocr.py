@@ -1,4 +1,4 @@
-"""Diagnostic: show stored OCR text length + preview + parsed fields per receipt.
+r"""Diagnostic: show stored OCR text length + preview + parsed fields per receipt.
 Run:  .\.venv\Scripts\python.exe agents\bank-receipts\diag_ocr.py
 """
 import os
