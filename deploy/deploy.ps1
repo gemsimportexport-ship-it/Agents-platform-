@@ -1,5 +1,5 @@
 <#
-  deploy.ps1 — run FROM THE MAC to update the VPS. (PowerShell 7 on macOS, or wrap in make.)
+  deploy.ps1 - run FROM THE MAC to update the VPS. (PowerShell 7 on macOS, or wrap in make.)
 
   Steps on the VPS over SSH:
     1. git pull (fast-forward to the pushed commit)

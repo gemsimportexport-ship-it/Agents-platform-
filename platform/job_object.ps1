@@ -1,9 +1,9 @@
 <#
-  job_object.ps1 — the MT5-protection keystone.
+  job_object.ps1 - the MT5-protection keystone.
 
   Creates a Windows Job Object with a HARD total-memory cap and launches a process
   inside it. Windows KILLS the job (all its processes) if combined memory exceeds the
-  cap — so the automation can NEVER grow into MT5's RAM.
+  cap - so the automation can NEVER grow into MT5's RAM.
 
   All agents/services are launched THROUGH this wrapper. MT5 runs OUTSIDE the job,
   untouched, at normal priority.

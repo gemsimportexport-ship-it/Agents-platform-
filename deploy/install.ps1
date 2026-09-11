@@ -1,5 +1,5 @@
 <#
-  install.ps1 — one-time (and re-runnable) VPS setup for the agents platform.
+  install.ps1 - one-time (and re-runnable) VPS setup for the agents platform.
 
   Installs prerequisites via winget, creates the Python venv, installs Python + Node
   deps. Safe to re-run (idempotent). Run on the VPS as Administrator.
@@ -44,7 +44,7 @@ foreach ($svc in @("services\wa-capture")) {
 $envFile = Join-Path $root ".env"
 if (-not (Test-Path $envFile)) {
   Copy-Item (Join-Path $root ".env.example") $envFile
-  Write-Host "Created .env from example — EDIT IT with real secrets before starting services." -ForegroundColor Yellow
+  Write-Host "Created .env from example - EDIT IT with real secrets before starting services." -ForegroundColor Yellow
 }
 
 Write-Host "Install/update complete." -ForegroundColor Green

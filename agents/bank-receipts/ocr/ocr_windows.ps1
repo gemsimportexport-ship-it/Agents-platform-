@@ -1,5 +1,5 @@
 <#
-  ocr_windows.ps1 — on-device OCR via Windows.Media.Ocr (WinRT). VPS production path.
+  ocr_windows.ps1 - on-device OCR via Windows.Media.Ocr (WinRT). VPS production path.
   Free, built into Windows, no cloud. Prints one recognized line per output line.
     powershell -File ocr_windows.ps1 -Image C:\path\to\receipt.jpg
 #>

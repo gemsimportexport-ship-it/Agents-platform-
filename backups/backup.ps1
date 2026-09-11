@@ -1,5 +1,5 @@
 <#
-  backup.ps1 — nightly backup of agent databases + rotation. Run via Task Scheduler.
+  backup.ps1 - nightly backup of agent databases + rotation. Run via Task Scheduler.
 
   For each agents/<agent>/data/*.db: a consistent SQLite .backup (safe while the DB
   is in use), zipped into backups/ with a timestamp. Keeps the last N days locally

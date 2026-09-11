@@ -1,5 +1,5 @@
 <#
-  install_services.ps1 — register the PROVEN platform services with NSSM (24/7).
+  install_services.ps1 - register the PROVEN platform services with NSSM (24/7).
 
   Registers what actually exists and is tested:
     agents-wa-capture  : Node Baileys WhatsApp listener (triggers the pipeline itself)
@@ -30,7 +30,7 @@ if ($Remove) {
   Write-Host "Removed platform services." -ForegroundColor Yellow
   return
 }
-if (-not $node) { throw "node not found on PATH — run install.ps1 first" }
+if (-not $node) { throw "node not found on PATH - run install.ps1 first" }
 
 function Reg($name, $exe, $argline, $appdir) {
   nssm install $name $exe $argline 2>$null
