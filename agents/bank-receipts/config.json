@@ -71,5 +71,13 @@
   "dashboard": {
     "bind_host": "127.0.0.1",
     "port": 4200
+  },
+
+  "auto_entry": {
+    "_comment": "AUTO DONE auto-entry. mode 'dry-run' drafts entries+replies but WRITES NOTHING to Zoho and posts NOTHING to WhatsApp. Flip to 'live' only after you trust the drafts. Confidence gate: >=auto_threshold auto-creates+replies AUTO DONE; >=ask_threshold asks the group with candidates; below that skips.",
+    "mode": "dry-run",
+    "auto_threshold": 0.90,
+    "ask_threshold": 0.60,
+    "done_reply": "AUTO DONE"
   }
 }

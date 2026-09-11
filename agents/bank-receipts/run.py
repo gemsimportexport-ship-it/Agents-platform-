@@ -67,6 +67,7 @@ def pipeline_once():
         _log.info("step: ocr skipped (no images in %s yet)", image_dir)
     step("link", lambda: _load_module("link_receipts").link(conn))
     step("verify", lambda: _load_module("verify").verify(conn, cfg))
+    step("auto_entry", lambda: _load_module("auto_entry").decide(conn, cfg))
     step("dedup", lambda: _load_module("dedup").run(conn, cfg))
     _log.info("bank-receipts pipeline complete")
 
