@@ -75,10 +75,11 @@
   },
 
   "auto_entry": {
-    "_comment": "AUTO DONE auto-entry. mode 'dry-run' drafts entries+replies but WRITES NOTHING to Zoho and posts NOTHING to WhatsApp. Flip to 'live' only after you trust the drafts. Confidence gate: >=auto_threshold auto-creates+replies AUTO DONE; >=ask_threshold asks the group with candidates; below that skips.",
-    "mode": "dry-run",
-    "auto_threshold": 0.90,
+    "_comment": "mode: dry-run (drafts only) | semi-live (real Zoho write on the 5 gates + AUTO DONE, else ASK_GROUP) | live. emergency_stop=true disables all Zoho writes immediately but keeps reading/asking. The 5 gates for a write: confidence>=auto_threshold, single customer match, valid amount, not already booked, strong signal (alias or >=2 tokens).",
+    "mode": "semi-live",
+    "auto_threshold": 0.95,
     "ask_threshold": 0.60,
-    "done_reply": "AUTO DONE"
+    "done_reply": "✅ AUTO DONE",
+    "emergency_stop": false
   }
 }

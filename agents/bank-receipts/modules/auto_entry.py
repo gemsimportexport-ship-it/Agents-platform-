@@ -161,7 +161,7 @@ def decide(conn, cfg):
                 decision = "SKIP"
         counts[decision] += 1
 
-        # draft the artifacts (NOT executed in dry-run)
+        # build the artifacts
         payload = None
         msg = None
         if decision == "AUTO_CREATE":
@@ -170,20 +170,78 @@ def decide(conn, cfg):
                 "deposit_to": rec["target_raw"], "reference": rec["utr"],
                 "date": rec["rcpt_date"], "notes": caption,
             })
-            msg = f"{rec['party_from']} to {rec['target_raw']}\nAUTO DONE"
         elif decision == "ASK_GROUP":
             opts = "\n".join(f"{i+1}) {c}" for i, c in enumerate(cands))
-            msg = (f"AI not sure of the party for:\n\"{caption}\"\n"
+            msg = (f"🤖 AI not sure of the party for:\n\"{caption}\"\n"
                    f"Did you mean:\n{opts}\nReply with the number, or the correct name.")
 
-        cur.execute(
+        did = cur.execute(
             "INSERT INTO auto_decisions(record_id,caption,decision,confidence,"
             "customer_match,candidates,zoho_payload,group_message,mode,status) "
             "VALUES (?,?,?,?,?,?,?,?,?, 'drafted')",
             (rec["id"], caption, decision, conf, best, json.dumps(cands),
-             payload, msg, mode))
+             payload, msg, mode)).lastrowid
+        conn.commit()
+
+        # ---- SEMI-LIVE / LIVE execution (dry-run does nothing further) ----
+        if mode in ("semi-live", "live"):
+            _execute(conn, cfg, did, decision, conf, best, cands, reason, msg)
+
     conn.commit()
     return mode, counts
+
+
+def _execute(conn, cfg, decision_id, decision, conf, best, cands, reason, ask_msg):
+    """Enforce the 5 gates + EMERGENCY_STOP, then write to Zoho + notify the group."""
+    from . import zoho_writer, group_sender
+    cur = conn.cursor()
+    row = conn.execute("SELECT * FROM auto_decisions WHERE id=?", (decision_id,)).fetchone()
+    auto_thr = cfg.get("auto_entry", "auto_threshold", default=0.95)
+    emergency_stop = bool(cfg.get("auto_entry", "emergency_stop", default=False))
+
+    if decision == "ASK_GROUP" and ask_msg:
+        group_sender.queue_message(ask_msg)
+        cur.execute("UPDATE auto_decisions SET status='asked' WHERE id=?", (decision_id,))
+        conn.commit()
+        return
+
+    if decision != "AUTO_CREATE":
+        return
+
+    # THE 5 GATES for a real Zoho write:
+    d = json.loads(row["zoho_payload"])
+    gates = {
+        "confidence_ok": conf >= auto_thr,
+        "single_match": len(set(cands[:1])) == 1 and bool(best),
+        "amount_valid": bool(d.get("amount")) and float(d.get("amount") or 0) > 0,
+        "not_already_booked": not zoho_writer.already_exists(conn, row["caption"],
+                                                             d.get("amount"), d.get("date")),
+        "strong_signal": reason.get("alias_hit") or reason.get("matched_tokens", 0) >= 2,
+    }
+    if emergency_stop:
+        # EMERGENCY_STOP: never write, but still surface it (ask the group to do it manually)
+        group_sender.queue_message(
+            f"⛔ AUTO paused (emergency stop). Please book manually:\n\"{row['caption']}\" -> {best}")
+        cur.execute("UPDATE auto_decisions SET status='emergency_stopped' WHERE id=?", (decision_id,))
+        conn.commit()
+        return
+    if not all(gates.values()):
+        failed = [k for k, v in gates.items() if not v]
+        cur.execute("UPDATE auto_decisions SET status=? WHERE id=?",
+                    (f"gate_failed:{','.join(failed)}", decision_id))
+        conn.commit()
+        return
+
+    # all gates pass -> create the payment in Zoho
+    ok, result = zoho_writer.create_payment(conn, cfg, row)
+    if ok:
+        group_sender.queue_message(f"{row['caption']}\n✅ AUTO DONE")
+        cur.execute("UPDATE auto_decisions SET status='created', zoho_payload=? WHERE id=?",
+                    (json.dumps({"payment_id": result}), decision_id))
+    else:
+        cur.execute("UPDATE auto_decisions SET status=? WHERE id=?",
+                    (f"error:{result[:120]}", decision_id))
+    conn.commit()
 
 
 if __name__ == "__main__":

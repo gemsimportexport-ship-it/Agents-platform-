@@ -41,6 +41,8 @@ const DEBOUNCE = parseInt(process.env.PIPELINE_DEBOUNCE_MS || '30000', 10);
 const AUTH_DIR = path.join(__dirname, 'auth');
 const INBOX = path.join(AGENT_DIR, 'data', 'images');
 const LIVE_CHAT = path.join(AGENT_DIR, 'data', '_live_chat.txt');
+const OUTBOX = path.join(AGENT_DIR, 'data', 'outbox.jsonl');
+const OUTBOX_SENT = path.join(AGENT_DIR, 'data', 'outbox.sent.jsonl');
 
 fs.mkdirSync(INBOX, { recursive: true });
 fs.mkdirSync(AUTH_DIR, { recursive: true });
@@ -69,6 +71,31 @@ function appendChat(sender, text) {
   fs.appendFileSync(LIVE_CHAT, `[${ts}] ${sender}: ${text}\n`);
 }
 
+// --- OUTBOX: send messages queued by the Python side (AUTO DONE / ASK_GROUP) ---
+let outboxSent = 0;
+let outboxTimer = null;
+function startOutbox(sock) {
+  if (outboxTimer) return;   // one drainer only
+  // initialise sent-count from the persisted marker so a restart doesn't resend
+  try { outboxSent = parseInt(fs.readFileSync(OUTBOX_SENT, 'utf8').trim(), 10) || 0; } catch { outboxSent = 0; }
+  outboxTimer = setInterval(async () => {
+    try {
+      if (!targetJid || !fs.existsSync(OUTBOX)) return;
+      const lines = fs.readFileSync(OUTBOX, 'utf8').split('\n').filter((l) => l.trim());
+      for (let i = outboxSent; i < lines.length; i++) {
+        let msg;
+        try { msg = JSON.parse(lines[i]); } catch { continue; }
+        if (msg && msg.text) {
+          await sock.sendMessage(targetJid, { text: msg.text });
+          log('SENT to group:', msg.text.slice(0, 50).replace(/\n/g, ' '));
+        }
+        outboxSent = i + 1;
+        fs.writeFileSync(OUTBOX_SENT, String(outboxSent));
+      }
+    } catch (e) { log('outbox send error:', e.message); }
+  }, 5000);
+}
+
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   const sock = makeWASocket({
@@ -88,7 +115,7 @@ async function start() {
       try {
         const groups = await sock.groupFetchAllParticipating();
         const match = Object.values(groups).find((g) => g.subject === GROUP_NAME);
-        if (match) { targetJid = match.id; log('watching group jid', targetJid); }
+        if (match) { targetJid = match.id; log('watching group jid', targetJid); startOutbox(sock); }
         else log('GROUP NOT FOUND — check WA_GROUP_NAME. Watching none.');
       } catch (e) { log('group resolve failed:', e.message); }
     }
