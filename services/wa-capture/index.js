@@ -96,7 +96,11 @@ async function start() {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
       log('connection closed', code, loggedOut ? '(logged out — delete auth/ and re-scan)' : '(reconnecting)');
-      if (!loggedOut) start();  // auto-reconnect (warm, no browser cold-start)
+      try { sock.ev.removeAllListeners(); sock.end?.(); } catch {}
+      if (!loggedOut) {
+        backoff = Math.min(backoff * 1.5, 30000);   // grow the gap, cap at 30s
+        setTimeout(startGuarded, backoff);           // guarded => never overlapping sockets
+      }
     }
   });
 
@@ -132,5 +136,26 @@ async function start() {
   });
 }
 
+// --- resilience: never let a stray async Baileys throw kill the process ---
+process.on('uncaughtException', (e) => log('uncaughtException (ignored):', e.message));
+process.on('unhandledRejection', (e) => log('unhandledRejection (ignored):', e && e.message ? e.message : e));
+
+// --- guarded single-socket start with backoff (prevents reconnect storms) ---
+let starting = false;
+let backoff = 2000;
+
+async function startGuarded() {
+  if (starting) return;
+  starting = true;
+  try {
+    await start();
+    backoff = 2000;               // reset on a clean start
+  } catch (e) {
+    log('start failed:', e.message);
+  } finally {
+    starting = false;
+  }
+}
+
 log('starting Baileys capture (no browser). auth dir:', AUTH_DIR);
-start().catch((e) => { log('fatal:', e.message); process.exit(1); });
+startGuarded();
