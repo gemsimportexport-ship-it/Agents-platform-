@@ -1,46 +1,40 @@
 <#
-  install_services.ps1 — register platform services with NSSM.
+  install_services.ps1 — register the PROVEN platform services with NSSM (24/7).
 
-  Each service launches THROUGH platform\job_object.ps1 so the memory cap always
-  applies. NSSM gives auto-start-on-boot, auto-restart-on-crash, and log redirection.
-  Scheduled agents (zoho-cp-sync, daily-summary) are registered as Task Scheduler
-  jobs instead (they fire and exit) — see the SCHEDULED section.
+  Registers what actually exists and is tested:
+    agents-wa-capture  : Node Baileys WhatsApp listener (triggers the pipeline itself)
+    agents-dashboard   : local review dashboard on 127.0.0.1
 
-  Run on the VPS as Administrator AFTER install.ps1 and after editing .env.
+  Each service: auto-start on boot, auto-restart on crash, log rotation, and the
+  environment it needs baked in (SSL_CERT_FILE so Zoho HTTPS verifies; PATH).
+  The pipeline is triggered BY wa-capture, so a separate pipeline service isn't needed.
+
+  Run on the VPS as Administrator, AFTER install.ps1 + .env is filled + the QR login done.
     .\deploy\install_services.ps1
-    .\deploy\install_services.ps1 -Remove   # unregister all
+    .\deploy\install_services.ps1 -Remove
 #>
 param([switch]$Remove)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$venvPy = Join-Path $root ".venv\Scripts\python.exe"
-$logs = Join-Path $root "logs"
-$jobPs1 = Join-Path $root "platform\job_object.ps1"
-$capMB = (Get-Content (Join-Path $root "config.json") -Raw | ConvertFrom-Json).job_object.total_cap_mb
+$venvPy   = Join-Path $root ".venv\Scripts\python.exe"
+$node     = (Get-Command node -ErrorAction SilentlyContinue).Source
+$logs     = Join-Path $root "logs"
+$certFile = Join-Path $root ".venv\Lib\site-packages\certifi\cacert.pem"
+New-Item -ItemType Directory -Force -Path $logs | Out-Null
 
-# name -> launch command (all run inside the Job Object cap)
-$services = @{
-  "agents-bank-receipts" = @("-m","platform.run_agent","bank-receipts")
-  "agents-pipeline-api"  = @("-m","services.pipeline_api.run")
-  "agents-dashboard"     = @("-m","services.dashboard.run")
-  "agents-watchdog"      = @("-m","services.watchdog.run")
-}
+$names = @("agents-wa-capture", "agents-dashboard")
 
 if ($Remove) {
-  foreach ($n in $services.Keys) { nssm stop $n 2>$null; nssm remove $n confirm 2>$null }
+  foreach ($n in $names) { nssm stop $n 2>$null; nssm remove $n confirm 2>$null }
   Write-Host "Removed platform services." -ForegroundColor Yellow
   return
 }
+if (-not $node) { throw "node not found on PATH — run install.ps1 first" }
 
-foreach ($name in $services.Keys) {
-  $agentArgs = $services[$name] -join " "
-  # NSSM runs powershell -> job_object.ps1 -> python -m ... (cap enforced)
-  $ps = (Get-Command powershell).Source
-  $jobArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$jobPs1`" -CapMB $capMB -Exe `"$venvPy`" -Args $agentArgs"
-
-  nssm install $name $ps $jobArgs 2>$null
-  nssm set $name AppDirectory $root
+function Reg($name, $exe, $argline, $appdir) {
+  nssm install $name $exe $argline 2>$null
+  nssm set $name AppDirectory $appdir
   nssm set $name AppStdout (Join-Path $logs "$name.out.log")
   nssm set $name AppStderr (Join-Path $logs "$name.err.log")
   nssm set $name AppRotateFiles 1
@@ -48,13 +42,26 @@ foreach ($name in $services.Keys) {
   nssm set $name Start SERVICE_AUTO_START
   nssm set $name AppExit Default Restart
   nssm set $name AppRestartDelay 5000
+  # bake in the environment each service needs (SSL cert for Zoho HTTPS)
+  nssm set $name AppEnvironmentExtra "SSL_CERT_FILE=$certFile" "PYTHONUNBUFFERED=1"
   Write-Host "registered $name" -ForegroundColor Green
 }
 
+# WhatsApp capture (Node). It spawns the Python pipeline itself (PYTHON auto-resolves
+# to the venv). Runs at BelowNormal via the service's priority.
+Reg "agents-wa-capture" $node (Join-Path $root "services\wa-capture\index.js") (Join-Path $root "services\wa-capture")
+nssm set agents-wa-capture AppPriority BELOW_NORMAL_PRIORITY_CLASS
+nssm set agents-wa-capture AppEnvironmentExtra "SSL_CERT_FILE=$certFile" "AGENT_DIR=$($root)\agents\bank-receipts"
+
+# Review dashboard (Python, 127.0.0.1)
+Reg "agents-dashboard" $venvPy ("`"" + (Join-Path $root "agents\bank-receipts\web\dashboard.py") + "`"") $root
+nssm set agents-dashboard AppPriority BELOW_NORMAL_PRIORITY_CLASS
+
 Write-Host ""
-Write-Host "== SCHEDULED agents (fire-and-exit) via Task Scheduler ==" -ForegroundColor Cyan
-Write-Host "Register the nightly jobs (they also run inside the cap):"
-Write-Host '  schtasks /Create /TN "agents-zoho-cp-sync" /TR "powershell -File C:\agents\platform\job_object.ps1 -Exe C:\agents\.venv\Scripts\python.exe -Args ''-m platform.run_agent zoho-cp-sync''" /SC DAILY /ST 22:30 /RL HIGHEST /F'
-Write-Host '  schtasks /Create /TN "agents-daily-summary" /TR "powershell -File C:\agents\platform\job_object.ps1 -Exe C:\agents\.venv\Scripts\python.exe -Args ''-m platform.run_agent daily-summary''" /SC DAILY /ST 21:00 /RL HIGHEST /F'
+Write-Host "Start them:" -ForegroundColor Cyan
+Write-Host "  nssm start agents-wa-capture"
+Write-Host "  nssm start agents-dashboard"
+Write-Host "Check:  Get-Service agents-* | Format-Table -AutoSize"
 Write-Host ""
-Write-Host "Start services:  nssm start agents-bank-receipts   (etc.)" -ForegroundColor Green
+Write-Host "NOTE: wa-capture already holds the WhatsApp login (auth/), so stop any" -ForegroundColor Yellow
+Write-Host "foreground 'node index.js' first to avoid two clients on one session." -ForegroundColor Yellow
