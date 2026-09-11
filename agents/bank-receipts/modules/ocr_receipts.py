@@ -30,19 +30,24 @@ def sha256(path):
 
 
 def run_vision(paths):
-    """Call the Swift helper on a batch; return {path: ocr_text}."""
-    cmd = ["swift", OCR_SWIFT] + paths
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=300).stdout
-    blocks, cur, buf = {}, None, []
-    for line in out.split("\n"):
-        if line.startswith("===FILE==="):
-            cur = line.replace("===FILE===", "").strip()
-            buf = []
-        elif line.startswith("===END==="):
-            if cur:
-                blocks[cur] = "\n".join(buf)
-        else:
-            buf.append(line)
+    """OCR a batch via the pluggable engine (Apple Vision on macOS, Windows.Media.Ocr
+    on Windows). Returns {path: ocr_text}. Engine auto-selected by platform."""
+    import os as _os
+    import sys as _sys
+    ocr_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "ocr")
+    if ocr_dir not in _sys.path:
+        _sys.path.insert(0, ocr_dir)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ocr_engine", _os.path.join(ocr_dir, "ocr_engine.py"))
+    engine = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(engine)
+    blocks = {}
+    for p in paths:
+        try:
+            lines = engine.recognize(p, engine="auto")
+            blocks[p] = "\n".join(lines)
+        except Exception as e:
+            blocks[p] = ""  # skip this image, don't crash the batch
     return blocks
 
 
