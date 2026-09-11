@@ -58,26 +58,52 @@ def _customer_index(conn):
 
 
 def score_party(party_raw, customers, aliases):
-    """Return (best_name, score, top3_candidates)."""
+    """Return (best_name, score, top3_candidates).
+
+    Confidence blends several signals so a clearly-correct partial match
+    ('Shivani bander' vs 'SHIVANI MOBILE BHANDER') scores high:
+      - learned-alias exact hit (very strong)
+      - token overlap (each caption word that appears, even fuzzily, in the name)
+      - substring containment (caption word is a prefix of a name word: bander~bhander)
+      - overall string ratio (weak signal, tie-breaker)
+    """
     pn = _pnorm(party_raw)
-    # 1) learned alias exact hit -> very high
+    if not pn:
+        return None, 0.0, []
+    ptokens = [w for w in pn.split() if len(w) >= 3]
     canon = aliases.get(party_raw.lower()) or aliases.get(pn)
+    STOP = {"mobile", "the", "shop", "ji", "and", "a/c", "transfer"}
+
+    def tok_hit(pt, ctoks):
+        for ct in ctoks:
+            if pt == ct:
+                return 1.0
+            # prefix / near match: 'bander' vs 'bhander', 'shivani' vs 'shivani'
+            if len(pt) >= 4 and (ct.startswith(pt[:4]) or pt.startswith(ct[:4])):
+                if SequenceMatcher(None, pt, ct).ratio() >= 0.75:
+                    return 0.85
+        return 0.0
+
     scored = []
     for name in customers:
         cn = _pnorm(name)
+        ctoks = [w for w in cn.split() if len(w) >= 3 and w not in STOP]
+        if not ctoks:
+            continue
+        # fraction of caption tokens that hit a name token
+        hits = sum(tok_hit(pt, ctoks) for pt in ptokens)
+        cover = hits / max(len(ptokens), 1)
         ratio = SequenceMatcher(None, pn, cn).ratio()
-        word_overlap = len(set(pn.split()) & set(cn.split()))
-        s = ratio + 0.15 * word_overlap
+        s = 0.75 * cover + 0.25 * ratio
         if canon and _pnorm(canon) == cn:
-            s += 0.5  # alias says this is the one
+            s = max(s, 0.97)  # alias says this is the one
         scored.append((name, s))
-    scored.sort(key=lambda x: x[1], reverse=True)
+
     if not scored:
         return None, 0.0, []
+    scored.sort(key=lambda x: x[1], reverse=True)
     best, best_s = scored[0]
-    # normalise to ~0..1 confidence
-    conf = min(best_s / 1.6, 1.0)
-    return best, round(conf, 3), [n for n, _ in scored[:3]]
+    return best, round(min(best_s, 1.0), 3), [n for n, _ in scored[:3]]
 
 
 def already_booked(conn, caption):
@@ -107,7 +133,16 @@ def decide(conn, cfg):
         if already_booked(conn, caption):
             decision, conf, best, cands = "ALREADY_BOOKED", 1.0, None, []
         else:
-            best, conf, cands = score_party(rec["party_from"], customers, aliases)
+            # Direction: if LEFT side is one of our own bank codes, money went OUT
+            # from our account -> the party/customer is the RIGHT side (target).
+            # Otherwise the payer (LEFT) is the party.
+            banks = {k: v for k, v in (cfg.get("bank_accounts") or {}).items()
+                     if not k.startswith("_")}
+            left = (rec["party_from"] or "").strip()
+            right = (rec["target_raw"] or "").strip()
+            left_is_bank = left in banks or any(b in left for b in banks)
+            party_to_match = right if left_is_bank and right else left
+            best, conf, cands = score_party(party_to_match, customers, aliases)
             if conf >= auto_thr:
                 decision = "AUTO_CREATE"
             elif conf >= ask_thr:
