@@ -100,10 +100,17 @@ def score_party(party_raw, customers, aliases):
         scored.append((name, s))
 
     if not scored:
-        return None, 0.0, []
+        return None, 0.0, [], {}
     scored.sort(key=lambda x: x[1], reverse=True)
     best, best_s = scored[0]
-    return best, round(min(best_s, 1.0), 3), [n for n, _ in scored[:3]]
+    # strength signals for the decision gate
+    best_cn = _pnorm(best)
+    best_ctoks = [w for w in best_cn.split() if len(w) >= 3 and w not in STOP]
+    matched_tokens = sum(1 for pt in ptokens if tok_hit(pt, best_ctoks) > 0)
+    alias_hit = bool(canon and _pnorm(canon) == best_cn)
+    reason = {"alias_hit": alias_hit, "matched_tokens": matched_tokens,
+              "caption_tokens": len(ptokens)}
+    return best, round(min(best_s, 1.0), 3), [n for n, _ in scored[:3]], reason
 
 
 def already_booked(conn, caption):
@@ -142,13 +149,16 @@ def decide(conn, cfg):
             right = (rec["target_raw"] or "").strip()
             left_is_bank = left in banks or any(b in left for b in banks)
             party_to_match = right if left_is_bank and right else left
-            best, conf, cands = score_party(party_to_match, customers, aliases)
-            if conf >= auto_thr:
+            best, conf, cands, reason = score_party(party_to_match, customers, aliases)
+            # AUTO_CREATE needs a genuinely strong signal, not just a lucky score:
+            # an exact learned-alias hit, OR >=2 caption tokens matched the name.
+            strong = reason.get("alias_hit") or reason.get("matched_tokens", 0) >= 2
+            if conf >= auto_thr and strong:
                 decision = "AUTO_CREATE"
-            elif conf >= ask_thr:
+            elif conf >= ask_thr or best:
                 decision = "ASK_GROUP"
             else:
-                decision = "ASK_GROUP" if best else "SKIP"
+                decision = "SKIP"
         counts[decision] += 1
 
         # draft the artifacts (NOT executed in dry-run)
