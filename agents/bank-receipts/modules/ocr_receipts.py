@@ -101,9 +101,9 @@ def parse_fields(fname, T, cfg):
     else:
         out["amount"] = None
 
-    m = re.search(r"(\d{1,2})\s+([A-Za-z]{3,5})\.?\s+(20\d{2})", T)
+    m = re.search(r"(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(20\d{2})", T)
     out["rcpt_date"] = _norm_date(m.group(1), m.group(2), m.group(3)) if m else None
-    m = re.search(r"(\d{1,2}:\d{2}\s*[ap]m)", T, re.I)
+    m = re.search(r"(\d{1,2}:\d{2})\s*(?:[ap]\.?m\.?|[AP]M)", T, re.I)
     out["rcpt_time"] = m.group(1) if m else None
     m = re.search(r"Powered by\s*\n?.*?([A-Z][A-Z ]{2,20}BANK)", T, re.I | re.S)
     bank = m.group(1).strip() if m else None
@@ -124,7 +124,11 @@ def parse_fields(fname, T, cfg):
 def ocr_batch(conn, cfg, image_dir, limit=30, batch=10, force=False):
     imgs = sorted(f for f in os.listdir(image_dir) if f.lower().endswith(".jpg"))
     cur = conn.cursor()
-    done = {r["file"] for r in conn.execute("SELECT file FROM receipts")} if not force else set()
+    # skip only receipts that already have GOOD OCR text; re-process empty/failed ones
+    done = set()
+    if not force:
+        done = {r["file"] for r in conn.execute(
+            "SELECT file FROM receipts WHERE ocr_text IS NOT NULL AND length(ocr_text) > 5")}
     todo = [f for f in imgs if f not in done][:limit]
     processed = 0
     for i in range(0, len(todo), batch):
