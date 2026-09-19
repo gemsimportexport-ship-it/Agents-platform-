@@ -1,7 +1,8 @@
-"""Show the auto-entry decisions (dry-run drafts). Writes nothing.
+r"""Show the auto-entry decisions (dry-run drafts). Writes nothing.
 Run:  .\.venv\Scripts\python.exe agents\bank-receipts\diag_auto.py
 """
 import os
+import json
 import sqlite3
 
 AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -21,9 +22,17 @@ if not rows:
     print("  (none)")
 
 print("\n=== AUTO_CREATE drafts (would create + reply AUTO DONE) ===")
-for r in c.execute("SELECT caption, customer_match, confidence, group_message "
+for r in c.execute("SELECT caption, customer_match, confidence, zoho_payload "
                    "FROM auto_decisions WHERE decision='AUTO_CREATE' LIMIT 10"):
-    print("  '%s' -> %s (%.2f)" % (r["caption"], r["customer_match"], r["confidence"]))
+    route = ""
+    try:
+        route = (json.loads(r["zoho_payload"] or "{}").get("route_label") or "")
+    except Exception:
+        pass
+    line = "  '%s' -> %s (%.2f)" % (r["caption"], r["customer_match"], r["confidence"])
+    if route:
+        line += "   [%s]" % route
+    print(line)
 
 print("\n=== ASK_GROUP drafts (would ask in group) ===")
 for r in c.execute("SELECT caption, candidates, confidence FROM auto_decisions "

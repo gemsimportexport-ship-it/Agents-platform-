@@ -58,6 +58,76 @@ def _customer_index(conn):
     return [r["party"] for r in rows]
 
 
+def _vendor_index(conn):
+    """Distinct Zoho vendor names (money paid OUT to)."""
+    rows = conn.execute("SELECT DISTINCT party FROM zoho_payments "
+                        "WHERE kind='vendor' AND party IS NOT NULL").fetchall()
+    return [r["party"] for r in rows]
+
+
+# account-type tags shown in the AUTO DONE reply
+T_CUSTOMER, T_VENDOR, T_BANK, T_COA = "C", "V", "B", "COA"
+
+
+def _best_in(name_raw, names, aliases=None):
+    """Best (name, score) of name_raw within a list, reusing score_party's blend."""
+    if not name_raw or not names:
+        return None, 0.0
+    best, score, _c, _r = score_party(name_raw, names, aliases or {})
+    return best, score
+
+
+def _bank_list(cfg):
+    """Our own bank accounts: both the caption codes (13049) and Zoho names."""
+    banks = {k: v for k, v in (cfg.get("bank_accounts") or {}).items()
+             if not k.startswith("_")}
+    codes = list(banks.keys())
+    names = list(banks.values())
+    return codes, names
+
+
+def _coa_list(cfg):
+    """Chart-of-accounts / clearing accounts that are neither customer nor vendor."""
+    out = []
+    for grp in ("passthrough_accounts", "single_transfer_accounts"):
+        out += [n for n in ((cfg.get(grp) or {}).get("names") or [])]
+    out += ["Cash Sales A/C", "BANK JOURNAL", "Journal"]
+    return out
+
+
+def resolve_account(name_raw, conn, cfg, customers, vendors, aliases):
+    """Return (display_name, type_tag, score) for one side of a caption.
+
+    Looks the name up in all FOUR books (bank, customer, vendor, COA) and picks
+    the strongest. Bank is matched first and exactly (a caption code like '13049'
+    or its Zoho name) because that is unambiguous. 'confusing' is set when the
+    name matches BOTH customer and vendor strongly — the caller must then ASK,
+    never auto-create."""
+    raw = (name_raw or "").strip()
+    if not raw:
+        return None, None, 0.0, False
+    codes, bank_names = _bank_list(cfg)
+    # 1) bank: exact code, or contained code, or strong name match
+    if raw in codes or any(c in raw for c in codes):
+        code = raw if raw in codes else next(c for c in codes if c in raw)
+        disp = {k: v for k, v in (cfg.get("bank_accounts") or {}).items()}.get(code, code)
+        return disp, T_BANK, 1.0, False
+    bname, bscore = _best_in(raw, bank_names, aliases)
+    # 2) customer & vendor
+    cname, cscore = _best_in(raw, customers, aliases)
+    vname, vscore = _best_in(raw, vendors, aliases)
+    # 3) COA
+    coaname, coascore = _best_in(raw, _coa_list(cfg), aliases)
+
+    # confusing = both a customer AND a vendor match strongly and closely
+    confusing = (cscore >= 0.85 and vscore >= 0.85 and abs(cscore - vscore) <= 0.10)
+
+    best = max([(bname, T_BANK, bscore), (cname, T_CUSTOMER, cscore),
+                (vname, T_VENDOR, vscore), (coaname, T_COA, coascore)],
+               key=lambda x: x[2])
+    return best[0], best[1], best[2], confusing
+
+
 def score_party(party_raw, customers, aliases):
     """Return (best_name, score, top3_candidates).
 
@@ -162,6 +232,7 @@ def decide(conn, cfg):
 
     aliases = _load_aliases(conn)
     customers = _customer_index(conn)
+    vendors = _vendor_index(conn)
     cur = conn.cursor()
     # A run is a full recompute of every record's decision, so clear ALL prior
     # decisions first (not only 'drafted'). Leaving executed ones (e.g.
@@ -175,6 +246,7 @@ def decide(conn, cfg):
     for rec in recs:
         caption = rec["caption_raw"]
         reason = {}  # default so ALREADY_BOOKED / SKIP paths never leave it unbound
+        route_label = None  # "FROM (type) to TO (type)"; set for non-booked records
         if already_booked(conn, caption):
             decision, conf, best, cands = "ALREADY_BOOKED", 1.0, None, []
         else:
@@ -208,7 +280,21 @@ def decide(conn, cfg):
                 mdate = _record_msg_date(conn, rec["cluster_id"])
                 after_cutoff = bool(mdate and mdate > live_after)
 
-            if conf >= auto_thr and strong and auto_eligible_type and after_cutoff:
+            # Resolve BOTH sides to (name, type-tag) across all 4 books so the
+            # AUTO DONE reply can show "FROM (type) to TO (type)". Also detect a
+            # 'confusing' name that matches customer AND vendor strongly — those
+            # must be ASKED, never auto-created (user's rule).
+            from_disp, from_type, _fs, from_confusing = resolve_account(
+                left, conn, cfg, customers, vendors, aliases)
+            to_disp, to_type, _ts, to_confusing = resolve_account(
+                right, conn, cfg, customers, vendors, aliases)
+            route_label = None
+            if from_disp and to_disp:
+                route_label = f"{from_disp} ({from_type}) to {to_disp} ({to_type})"
+            is_confusing = from_confusing or to_confusing
+
+            if (conf >= auto_thr and strong and auto_eligible_type
+                    and after_cutoff and not is_confusing):
                 decision = "AUTO_CREATE"
             elif conf >= ask_thr or best:
                 decision = "ASK_GROUP"
@@ -224,6 +310,7 @@ def decide(conn, cfg):
                 "customer_name": best, "amount": rec["amount"],
                 "deposit_to": rec["target_raw"], "reference": rec["utr"],
                 "date": rec["rcpt_date"], "notes": caption,
+                "route_label": route_label,
             })
         elif decision == "ASK_GROUP":
             opts = "\n".join(f"{i+1}) {c}" for i, c in enumerate(cands))
@@ -302,9 +389,13 @@ def _execute(conn, cfg, decision_id, decision, conf, best, cands, reason, ask_ms
     # all gates pass -> create the payment in Zoho
     ok, result = zoho_writer.create_payment(conn, cfg, row)
     if ok:
-        group_sender.queue_message(f"{row['caption']}\n✅ AUTO DONE")
+        route = (d.get("route_label") or "").strip()
+        done_line = f"{row['caption']}\n✅ AUTO DONE"
+        if route:
+            done_line += f"\n{route}"
+        group_sender.queue_message(done_line)
         cur.execute("UPDATE auto_decisions SET status='created', zoho_payload=? WHERE id=?",
-                    (json.dumps({"payment_id": result}), decision_id))
+                    (json.dumps({"payment_id": result, "route_label": route}), decision_id))
     else:
         cur.execute("UPDATE auto_decisions SET status=? WHERE id=?",
                     (f"error:{result[:120]}", decision_id))
