@@ -83,6 +83,7 @@
     "done_reply": "✅ AUTO DONE",
     "reply_window_hours": 48,
     "correction_window_hours": 24,
+    "max_group_posts_per_day": 20,
     "emergency_stop": true,
     "pause_group_posts": true
   }

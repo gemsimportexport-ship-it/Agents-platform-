@@ -333,6 +333,12 @@ def decide(conn, cfg):
             if (conf >= auto_thr and strong and auto_eligible_type
                     and after_cutoff and not is_confusing):
                 decision = "AUTO_CREATE"
+            elif not after_cutoff:
+                # HISTORICAL caption (before the go-live cutoff): it is already in
+                # the accountant's books. NEVER ask the group about it — asking
+                # about hundreds of old entries floods the group (WhatsApp-ban
+                # risk). Silently skip it.
+                decision = "SKIP"
             elif conf >= ask_thr or best:
                 decision = "ASK_GROUP"
             else:
