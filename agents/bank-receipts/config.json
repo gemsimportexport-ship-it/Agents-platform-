@@ -75,10 +75,11 @@
   },
 
   "auto_entry": {
-    "_comment": "mode: dry-run (drafts only) | semi-live (real Zoho write on the 5 gates + AUTO DONE, else ASK_GROUP) | live. emergency_stop=true disables all Zoho writes immediately but keeps reading/asking. pause_group_posts=true holds ALL WhatsApp group messages (ASK_GROUP, AUTO DONE, emergency notices) — decisions are still recorded in the DB for review, but nothing is posted to the group. The 5 gates for a write: confidence>=auto_threshold, single customer match, valid amount, not already booked, strong signal (alias or >=2 tokens).",
+    "_comment": "mode: dry-run (drafts only) | semi-live (real Zoho write on the 5 gates + AUTO DONE, else ASK_GROUP) | live. emergency_stop=true disables all Zoho writes immediately but keeps reading/asking. pause_group_posts=true holds ALL WhatsApp group messages (ASK_GROUP, AUTO DONE, emergency notices) — decisions are still recorded in the DB for review, but nothing is posted to the group. live_after_date (YYYY-MM-DD): only captions whose WhatsApp message date is AFTER this day are eligible for AUTO_CREATE — older captions are historical (already booked) and are only ever ASK_GROUP; empty = no cutoff. Only single-leg 'bank' captions auto-create; passthrough/transfer/unknown always ask. The 5 gates for a write: confidence>=auto_threshold, single customer match, valid amount, not already booked, strong signal (alias or >=2 tokens).",
     "mode": "semi-live",
     "auto_threshold": 0.95,
     "ask_threshold": 0.60,
+    "live_after_date": "2026-09-19",
     "done_reply": "✅ AUTO DONE",
     "emergency_stop": true,
     "pause_group_posts": true

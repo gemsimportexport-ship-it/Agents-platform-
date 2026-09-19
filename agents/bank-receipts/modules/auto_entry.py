@@ -121,16 +121,53 @@ def already_booked(conn, caption):
     return bool(row)
 
 
+def _record_msg_date(conn, cluster_id):
+    """Latest WhatsApp message date as YYYY-MM-DD for a record's cluster, or None.
+    Handles BOTH stored wa_ts formats: live ISO ('2026-09-13T09:26:56.110Z')
+    and export ('23/06/20 5:48:30PM' = dd/mm/yy). Used by the cutoff gate."""
+    if cluster_id is None:
+        return None
+    rows = conn.execute(
+        "SELECT wa_ts FROM messages WHERE cluster_id=? AND wa_ts IS NOT NULL", (cluster_id,)).fetchall()
+    best = None
+    for r in rows:
+        d = _to_iso_date(r["wa_ts"])
+        if d and (best is None or d > best):
+            best = d
+    return best
+
+
+def _to_iso_date(ts):
+    """Normalize a wa_ts to YYYY-MM-DD. ISO -> first 10 chars; dd/mm/yy -> reorder."""
+    ts = str(ts or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", ts)  # ISO live-capture format
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    m = re.match(r"^(\d{2})/(\d{2})/(\d{2})", ts)   # dd/mm/yy export format
+    if m:
+        return f"20{m.group(3)}-{m.group(2)}-{m.group(1)}"
+    return None
+
+
 def decide(conn, cfg):
     conn.executescript(DECISION_SCHEMA)
     mode = cfg.get("auto_entry", "mode", default="dry-run")
     auto_thr = cfg.get("auto_entry", "auto_threshold", default=0.90)
     ask_thr = cfg.get("auto_entry", "ask_threshold", default=0.60)
 
+    # Cutoff: only captions whose WhatsApp message time is AFTER this date are
+    # eligible for AUTO_CREATE. Older captions are historical (already booked in the
+    # accountant's books) and must never be auto-created. Empty/None = no cutoff.
+    live_after = (cfg.get("auto_entry", "live_after_date", default="") or "").strip()
+
     aliases = _load_aliases(conn)
     customers = _customer_index(conn)
     cur = conn.cursor()
-    cur.execute("DELETE FROM auto_decisions WHERE status='drafted'")
+    # A run is a full recompute of every record's decision, so clear ALL prior
+    # decisions first (not only 'drafted'). Leaving executed ones (e.g.
+    # 'emergency_stopped') behind made the same caption accumulate duplicate rows
+    # across runs -> the same payment could be created several times once live.
+    cur.execute("DELETE FROM auto_decisions")
 
     recs = conn.execute("SELECT * FROM records WHERE status IN ('pending','flagged','new')").fetchall()
     counts = {"AUTO_CREATE": 0, "ASK_GROUP": 0, "SKIP": 0, "ALREADY_BOOKED": 0}
@@ -154,7 +191,24 @@ def decide(conn, cfg):
             # AUTO_CREATE needs a genuinely strong signal, not just a lucky score:
             # an exact learned-alias hit, OR >=2 caption tokens matched the name.
             strong = reason.get("alias_hit") or reason.get("matched_tokens", 0) >= 2
-            if conf >= auto_thr and strong:
+
+            # AUTO_CREATE is only ever allowed for a SINGLE-LEG bank deposit
+            # ('<payer> to <our-bank>'). passthrough (two-leg), transfer, unknown
+            # and no-pivot captions are NOT auto-bookable as one customer payment
+            # -> they must always be asked. This also stops non-payment chatter
+            # ('Ye entry old date...', '20k cash') that classified as unknown.
+            ctype = (rec["caption_type"] or "").lower()
+            auto_eligible_type = ctype == "bank"
+
+            # CUTOFF: historical captions (already in the accountant's books) must
+            # never be auto-created. Only captions whose message date is AFTER
+            # live_after_date are eligible. Empty cutoff = allow all (dev only).
+            after_cutoff = True
+            if live_after:
+                mdate = _record_msg_date(conn, rec["cluster_id"])
+                after_cutoff = bool(mdate and mdate > live_after)
+
+            if conf >= auto_thr and strong and auto_eligible_type and after_cutoff:
                 decision = "AUTO_CREATE"
             elif conf >= ask_thr or best:
                 decision = "ASK_GROUP"
