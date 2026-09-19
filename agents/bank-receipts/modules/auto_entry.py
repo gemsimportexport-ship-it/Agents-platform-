@@ -18,6 +18,7 @@ Writes decisions to a new 'auto_decisions' table for the dashboard to show.
 import os
 import re
 import sys
+import json
 from difflib import SequenceMatcher
 
 log_prefix = "auto_entry"
@@ -121,7 +122,6 @@ def already_booked(conn, caption):
 
 
 def decide(conn, cfg):
-    import json
     conn.executescript(DECISION_SCHEMA)
     mode = cfg.get("auto_entry", "mode", default="dry-run")
     auto_thr = cfg.get("auto_entry", "auto_threshold", default=0.90)
@@ -137,6 +137,7 @@ def decide(conn, cfg):
 
     for rec in recs:
         caption = rec["caption_raw"]
+        reason = {}  # default so ALREADY_BOOKED / SKIP paths never leave it unbound
         if already_booked(conn, caption):
             decision, conf, best, cands = "ALREADY_BOOKED", 1.0, None, []
         else:
