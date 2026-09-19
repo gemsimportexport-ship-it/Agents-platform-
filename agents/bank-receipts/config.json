@@ -83,7 +83,7 @@
     "done_reply": "✅ AUTO DONE",
     "reply_window_hours": 48,
     "correction_window_hours": 24,
-    "emergency_stop": true,
-    "pause_group_posts": true
+    "emergency_stop": false,
+    "pause_group_posts": false
   }
 }
