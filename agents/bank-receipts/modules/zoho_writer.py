@@ -18,7 +18,12 @@ import urllib.parse
 import urllib.request
 import urllib.error
 
-from .zoho_cache import zoho_creds, get_token  # reuse proven auth
+import importlib.util as _ilu
+_zc_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoho_cache.py")
+_zc_spec = _ilu.spec_from_file_location("br_zoho_cache", _zc_path)
+_zc = _ilu.module_from_spec(_zc_spec)
+_zc_spec.loader.exec_module(_zc)
+zoho_creds, get_token = _zc.zoho_creds, _zc.get_token  # reuse proven auth
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.log import get_logger

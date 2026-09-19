@@ -192,9 +192,21 @@ def decide(conn, cfg):
     return mode, counts
 
 
+def _sibling(mod):
+    """Load a sibling module by file path (run.py loads us standalone, so there is
+    no package parent for a relative 'from . import ...')."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{mod}.py")
+    spec = importlib.util.spec_from_file_location(f"br_{mod}", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def _execute(conn, cfg, decision_id, decision, conf, best, cands, reason, ask_msg):
     """Enforce the 5 gates + EMERGENCY_STOP, then write to Zoho + notify the group."""
-    from . import zoho_writer, group_sender
+    zoho_writer = _sibling("zoho_writer")
+    group_sender = _sibling("group_sender")
     cur = conn.cursor()
     row = conn.execute("SELECT * FROM auto_decisions WHERE id=?", (decision_id,)).fetchone()
     auto_thr = cfg.get("auto_entry", "auto_threshold", default=0.95)
