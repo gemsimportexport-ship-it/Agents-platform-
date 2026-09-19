@@ -184,11 +184,42 @@ def score_party(party_raw, customers, aliases):
     return best, round(min(best_s, 1.0), 3), [n for n, _ in scored[:3]], reason
 
 
-def already_booked(conn, caption):
-    n = re.sub(r"\s+", " ", (caption or "").strip().lower())
-    row = conn.execute("SELECT 1 FROM zoho_payments WHERE lower(trim(notes))=? LIMIT 1",
-                       (n,)).fetchone()
-    return bool(row)
+def already_booked(conn, rec, best_customer=None):
+    """True only if THIS payment is genuinely already in Zoho — NOT just because
+    the caption text repeats. The same customer can pay the same amount into the
+    same account on different days; those are separate entries, not duplicates.
+
+    A real duplicate is:
+      (a) same UTR/reference (when the receipt carries one — the strongest key), OR
+      (b) same customer AND same amount AND same date (and same deposit account
+          when we can resolve it).
+    Caption text alone is NOT used, so daily repeats of the same party are allowed.
+    """
+    utr = (rec["utr"] or "").strip()
+    amount = rec["amount"]
+    date = (rec["rcpt_date"] or "").strip()
+
+    # (a) UTR is unique per real bank transaction -> exact duplicate
+    if utr:
+        row = conn.execute(
+            "SELECT payment_id FROM zoho_payments "
+            "WHERE reference_number IS NOT NULL AND trim(reference_number)=? LIMIT 1",
+            (utr,)).fetchone()
+        if row:
+            return True
+
+    # (b) same customer + amount + date (needs all three; a bare repeat caption
+    #     with no amount/date is NOT treated as booked so it can still be entered)
+    if amount and date:
+        cust = _pnorm(best_customer or rec["party_from"] or "")
+        if cust:
+            for p in conn.execute(
+                    "SELECT party, account_name FROM zoho_payments "
+                    "WHERE kind='customer' AND amount=? AND date=?", (amount, date)):
+                if _pnorm(p["party"]) and (_pnorm(p["party"]) == cust
+                                           or SequenceMatcher(None, _pnorm(p["party"]), cust).ratio() >= 0.9):
+                    return True
+    return False
 
 
 def _record_msg_date(conn, cluster_id):
@@ -247,19 +278,25 @@ def decide(conn, cfg):
         caption = rec["caption_raw"]
         reason = {}  # default so ALREADY_BOOKED / SKIP paths never leave it unbound
         route_label = None  # "FROM (type) to TO (type)"; set for non-booked records
-        if already_booked(conn, caption):
-            decision, conf, best, cands = "ALREADY_BOOKED", 1.0, None, []
+
+        # Direction: if LEFT side is one of our own bank codes, money went OUT
+        # from our account -> the party/customer is the RIGHT side (target).
+        # Otherwise the payer (LEFT) is the party.
+        banks = {k: v for k, v in (cfg.get("bank_accounts") or {}).items()
+                 if not k.startswith("_")}
+        left = (rec["party_from"] or "").strip()
+        right = (rec["target_raw"] or "").strip()
+        left_is_bank = left in banks or any(b in left for b in banks)
+        party_to_match = right if left_is_bank and right else left
+        best, conf, cands, reason = score_party(party_to_match, customers, aliases)
+
+        # Duplicate check uses the RESOLVED customer + amount + date (or UTR) — NOT
+        # the caption text — so the same party paying the same amount on different
+        # days is a NEW entry, while a true re-send (same UTR, or same
+        # customer+amount+date) is caught.
+        if already_booked(conn, rec, best):
+            decision, conf, best, cands = "ALREADY_BOOKED", 1.0, best, []
         else:
-            # Direction: if LEFT side is one of our own bank codes, money went OUT
-            # from our account -> the party/customer is the RIGHT side (target).
-            # Otherwise the payer (LEFT) is the party.
-            banks = {k: v for k, v in (cfg.get("bank_accounts") or {}).items()
-                     if not k.startswith("_")}
-            left = (rec["party_from"] or "").strip()
-            right = (rec["target_raw"] or "").strip()
-            left_is_bank = left in banks or any(b in left for b in banks)
-            party_to_match = right if left_is_bank and right else left
-            best, conf, cands, reason = score_party(party_to_match, customers, aliases)
             # AUTO_CREATE needs a genuinely strong signal, not just a lucky score:
             # an exact learned-alias hit, OR >=2 caption tokens matched the name.
             strong = reason.get("alias_hit") or reason.get("matched_tokens", 0) >= 2
@@ -368,8 +405,9 @@ def _execute(conn, cfg, decision_id, decision, conf, best, cands, reason, ask_ms
         "confidence_ok": conf >= auto_thr,
         "single_match": len(set(cands[:1])) == 1 and bool(best),
         "amount_valid": bool(d.get("amount")) and float(d.get("amount") or 0) > 0,
-        "not_already_booked": not zoho_writer.already_exists(conn, row["caption"],
-                                                             d.get("amount"), d.get("date")),
+        "not_already_booked": not zoho_writer.already_exists(
+            conn, row["caption"], d.get("amount"), d.get("date"),
+            customer=d.get("customer_name"), reference=d.get("reference")),
         "strong_signal": reason.get("alias_hit") or reason.get("matched_tokens", 0) >= 2,
     }
     if emergency_stop:

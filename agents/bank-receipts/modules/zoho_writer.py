@@ -84,13 +84,28 @@ def _find_customer_id(base, org, tok, customer_name):
         return None
 
 
-def already_exists(conn, caption, amount, date):
-    """IDEMPOTENCY: has a payment with this exact caption (Notes) already been booked?"""
-    n = " ".join((caption or "").split()).strip().lower()
-    row = conn.execute(
-        "SELECT payment_id FROM zoho_payments WHERE lower(trim(notes))=? LIMIT 1",
-        (n,)).fetchone()
-    return row["payment_id"] if row else None
+def already_exists(conn, caption, amount, date, customer=None, reference=None):
+    """IDEMPOTENCY at write time. A payment is 'already booked' ONLY on a true
+    duplicate key — same UTR/reference, or same customer+amount+date — NOT on the
+    caption text (the same party can pay the same amount on different days). This
+    mirrors auto_entry.already_booked so the write-time guard and the decision
+    agree. Returns the existing payment_id when a duplicate is found, else None."""
+    ref = (reference or "").strip()
+    if ref:
+        row = conn.execute(
+            "SELECT payment_id FROM zoho_payments "
+            "WHERE reference_number IS NOT NULL AND trim(reference_number)=? LIMIT 1",
+            (ref,)).fetchone()
+        if row:
+            return row["payment_id"]
+    if amount and date and customer:
+        cn = " ".join((customer or "").split()).strip().lower()
+        for p in conn.execute(
+                "SELECT payment_id, party FROM zoho_payments "
+                "WHERE kind='customer' AND amount=? AND date=?", (amount, date)):
+            if (p["party"] or "").strip().lower() == cn:
+                return p["payment_id"]
+    return None
 
 
 def create_payment(conn, cfg, decision_row):
@@ -99,8 +114,9 @@ def create_payment(conn, cfg, decision_row):
     d = json.loads(decision_row["zoho_payload"])
     caption = decision_row["caption"]
 
-    # 1) idempotency re-check against the live cache
-    existing = already_exists(conn, caption, d.get("amount"), d.get("date"))
+    # 1) idempotency re-check against the live cache (UTR or customer+amount+date)
+    existing = already_exists(conn, caption, d.get("amount"), d.get("date"),
+                              customer=d.get("customer_name"), reference=d.get("reference"))
     if existing:
         _audit("skip_duplicate", caption=caption, existing_payment_id=existing)
         return False, f"duplicate: already booked as {existing}"
