@@ -138,8 +138,41 @@ def cluster(msgs, cfg):
     return msgs
 
 
+def apply_edits(msgs):
+    """Fold WhatsApp edits into the messages.
+
+    wa-capture writes a correction as a line whose body starts with '[EDITED] '.
+    An edit supersedes that SAME sender's most recent prior text caption: we
+    overwrite the original's body with the corrected text and drop the marker
+    line, so downstream clustering/parsing sees only the corrected caption.
+    If no prior caption is found (edit arrived first / original missed), the
+    corrected text is kept as a normal caption line instead of being lost.
+    """
+    EDIT_PREFIX = "[EDITED] "
+    out = []
+    for m in msgs:
+        body = (m.get("body") or "").strip()
+        if body.startswith(EDIT_PREFIX):
+            new_text = body[len(EDIT_PREFIX):].strip()
+            # find this sender's most recent prior text (non-attachment) line
+            superseded = False
+            for prev in reversed(out):
+                if prev["sender"] == m["sender"] and not ATTACH_RE.search(prev.get("body") or ""):
+                    prev["body"] = new_text
+                    prev["edited"] = True
+                    superseded = True
+                    break
+            if not superseded:
+                m["body"] = new_text
+                out.append(m)
+            continue
+        out.append(m)
+    return out
+
+
 def ingest(chat_path, cfg, conn):
     msgs = parse_chat(chat_path)
+    msgs = apply_edits(msgs)
     msgs = classify(msgs, cfg)
     msgs = cluster(msgs, cfg)
     cur = conn.cursor()

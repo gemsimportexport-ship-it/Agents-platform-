@@ -71,6 +71,27 @@ function appendChat(sender, text) {
   fs.appendFileSync(LIVE_CHAT, `[${ts}] ${sender}: ${text}\n`);
 }
 
+// Append an EDIT marker so the pipeline can prefer the corrected caption over the
+// original. Format keeps the WhatsApp-export shape so ingest still parses it, and
+// the "[EDITED] " prefix lets the parser recognise it as a correction.
+function appendEditedChat(sender, newText) {
+  const ts = new Date().toISOString();
+  fs.appendFileSync(LIVE_CHAT, `[${ts}] ${sender}: [EDITED] ${newText}\n`);
+}
+
+// Pull the plain text out of any message shape, INCLUDING an edit. WhatsApp delivers
+// an edit as protocolMessage.editedMessage (via messages.upsert) OR as an entry in
+// messages.update with an editedMessage payload. Returns null when there is no text.
+function extractEditedText(m) {
+  if (!m) return null;
+  const edited = m.protocolMessage?.editedMessage || m.editedMessage;
+  const target = edited || m;
+  return target.conversation
+    || target.extendedTextMessage?.text
+    || target.imageMessage?.caption
+    || null;
+}
+
 // --- OUTBOX: send messages queued by the Python side (AUTO DONE / ASK_GROUP) ---
 let outboxSent = 0;
 let outboxTimer = null;
@@ -138,6 +159,18 @@ async function start() {
         if (msg.key.fromMe) continue;
         const sender = msg.pushName || msg.key.participant || 'unknown';
         const m = msg.message || {};
+
+        // --- EDIT via upsert: a protocolMessage carrying an editedMessage ---
+        if (m.protocolMessage?.editedMessage) {
+          const newText = extractEditedText(m);
+          if (newText && newText.trim()) {
+            appendEditedChat(sender, newText.replace(/\n/g, ' '));
+            log('EDIT captured:', newText.slice(0, 40));
+            schedulePipeline();
+          }
+          continue;
+        }
+
         const img = m.imageMessage || (m.viewOnceMessage?.message?.imageMessage);
 
         if (img) {
@@ -159,6 +192,23 @@ async function start() {
           }
         }
       } catch (e) { log('message handler error:', e.message); }
+    }
+  });
+
+  // --- EDIT via messages.update: WhatsApp's dedicated edit/revoke channel ---
+  sock.ev.on('messages.update', async (updates) => {
+    for (const up of updates) {
+      try {
+        if (!targetJid || up.key?.remoteJid !== targetJid) continue;
+        if (up.key?.fromMe) continue;
+        const newText = extractEditedText(up.update?.message);
+        if (newText && newText.trim()) {
+          const sender = up.update?.pushName || up.key?.participant || 'unknown';
+          appendEditedChat(sender, newText.replace(/\n/g, ' '));
+          log('EDIT captured (update):', newText.slice(0, 40));
+          schedulePipeline();
+        }
+      } catch (e) { log('edit handler error:', e.message); }
     }
   });
 }
