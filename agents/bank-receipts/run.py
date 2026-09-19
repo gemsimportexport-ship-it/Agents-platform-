@@ -86,6 +86,7 @@ def pipeline_once():
     step("verify", lambda: _load_module("verify").verify(conn, cfg))
     step("reply_learn", lambda: _load_module("reply_learn").learn(conn, cfg))
     step("auto_entry", lambda: _load_module("auto_entry").decide(conn, cfg))
+    step("correction_learn", lambda: _load_module("correction_learn").learn(conn, cfg))
     step("dedup", lambda: _load_module("dedup").run(conn, cfg))
     _log.info("bank-receipts pipeline complete")
 

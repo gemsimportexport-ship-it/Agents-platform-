@@ -81,6 +81,8 @@
     "ask_threshold": 0.60,
     "live_after_date": "2026-09-19",
     "done_reply": "✅ AUTO DONE",
+    "reply_window_hours": 48,
+    "correction_window_hours": 24,
     "emergency_stop": true,
     "pause_group_posts": true
   }
