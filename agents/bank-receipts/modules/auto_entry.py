@@ -46,6 +46,14 @@ def _pnorm(s):
     return re.sub(r"[^a-z0-9 ]", "", (s or "").lower()).strip()
 
 
+def _strip_phone(s):
+    """Remove a trailing phone number / bracketed digits Zoho appends to a name,
+    e.g. 'Anuj Mobile Morena (9329452002)' -> 'Anuj Mobile Morena'. These digits
+    are not part of the name and drag string-similarity scores down."""
+    s = re.sub(r"\(?\+?\d[\d ()\-]{6,}\)?", " ", (s or ""))  # phone-like runs
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _load_aliases(conn):
     return {r["alias"].lower(): r["canonical"] for r in conn.execute(
         "SELECT alias, canonical FROM aliases")}
@@ -141,23 +149,30 @@ def score_party(party_raw, customers, aliases):
     pn = _pnorm(party_raw)
     if not pn:
         return None, 0.0, []
-    ptokens = [w for w in pn.split() if len(w) >= 3]
+    STOP = {"mobile", "the", "shop", "ji", "and", "a/c", "transfer", "to"}
+    ptokens = [w for w in pn.split() if len(w) >= 3 and w not in STOP]
     canon = aliases.get(party_raw.lower()) or aliases.get(pn)
-    STOP = {"mobile", "the", "shop", "ji", "and", "a/c", "transfer"}
 
     def tok_hit(pt, ctoks):
+        """Best match strength of caption token pt against any name token.
+        1.0 exact; ~0.9 for a clear fuzzy/prefix match ('bander'~'bhander',
+        'morena'~'morena'); 0 otherwise. Deliberately forgiving on spelling
+        because captions are hand-typed."""
+        best = 0.0
         for ct in ctoks:
             if pt == ct:
                 return 1.0
-            # prefix / near match: 'bander' vs 'bhander', 'shivani' vs 'shivani'
-            if len(pt) >= 4 and (ct.startswith(pt[:4]) or pt.startswith(ct[:4])):
-                if SequenceMatcher(None, pt, ct).ratio() >= 0.75:
-                    return 0.85
-        return 0.0
+            r = SequenceMatcher(None, pt, ct).ratio()
+            # shared 3-letter prefix + decent ratio (bander/bhander, sawal/sawalg)
+            if len(pt) >= 3 and len(ct) >= 3 and pt[:3] == ct[:3] and r >= 0.6:
+                best = max(best, 0.9)
+            elif r >= 0.8:
+                best = max(best, 0.85)
+        return best
 
     scored = []
     for name in customers:
-        cn = _pnorm(name)
+        cn = _pnorm(_strip_phone(name))
         ctoks = [w for w in cn.split() if len(w) >= 3 and w not in STOP]
         if not ctoks:
             continue
@@ -166,6 +181,13 @@ def score_party(party_raw, customers, aliases):
         cover = hits / max(len(ptokens), 1)
         ratio = SequenceMatcher(None, pn, cn).ratio()
         s = 0.75 * cover + 0.25 * ratio
+        # When EVERY meaningful caption token matches a name token AND every name
+        # token is covered too (near-exact name, ignoring the phone number Zoho
+        # appends), treat it as a strong match — the trailing phone digits must
+        # not drag a clean 'Anuj Mobile Morena' match down to 0.69.
+        name_cover = sum(1 for ct in ctoks if tok_hit(ct, ptokens) > 0) / max(len(ctoks), 1)
+        if cover >= 0.9 and name_cover >= 0.9:
+            s = max(s, 0.97)
         if canon and _pnorm(canon) == cn:
             s = max(s, 0.97)  # alias says this is the one
         scored.append((name, s))
@@ -175,7 +197,7 @@ def score_party(party_raw, customers, aliases):
     scored.sort(key=lambda x: x[1], reverse=True)
     best, best_s = scored[0]
     # strength signals for the decision gate
-    best_cn = _pnorm(best)
+    best_cn = _pnorm(_strip_phone(best))
     best_ctoks = [w for w in best_cn.split() if len(w) >= 3 and w not in STOP]
     matched_tokens = sum(1 for pt in ptokens if tok_hit(pt, best_ctoks) > 0)
     alias_hit = bool(canon and _pnorm(canon) == best_cn)
