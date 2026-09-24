@@ -7,6 +7,12 @@ param([Parameter(Mandatory=$true)][string]$Image)
 
 $ErrorActionPreference = "Stop"
 
+# Emit UTF-8 so the Python caller (which decodes stdout as utf-8) reads the same
+# bytes. Default PowerShell 5.1 console output uses the OEM/ANSI codepage, which
+# mangles the rupee sign and non-ASCII names and desyncs the utf-8 decode.
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
+
 # Load WinRT types
 [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
 [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null

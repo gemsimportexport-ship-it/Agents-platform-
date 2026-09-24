@@ -16,8 +16,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def _apple_vision(image_path):
     """macOS dev: on-device Apple Vision via the Swift helper."""
     swift = os.path.join(HERE, "ocr.swift")
+    # OCR output is UTF-8; force it. Without encoding=, text=True uses the OS
+    # locale codec (cp1252 on the Windows VPS), which throws UnicodeDecodeError
+    # on non-ASCII bytes, leaves stdout None, and crashes downstream on .split().
     out = subprocess.run(["swift", swift, image_path], capture_output=True, text=True,
-                         timeout=120).stdout
+                         encoding="utf-8", errors="replace", timeout=120).stdout
     lines, keep = [], False
     for ln in out.split("\n"):
         if ln.startswith("===FILE==="):
@@ -39,7 +42,8 @@ def _windows_ocr(image_path):
         pwsh = "powershell"
     proc = subprocess.run([pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass",
                            "-File", ps1, "-Image", image_path],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=120)
     if proc.returncode != 0 and not proc.stdout.strip():
         raise RuntimeError(f"windows_ocr failed rc={proc.returncode}: {proc.stderr.strip()[:300]}")
     return [ln for ln in proc.stdout.split("\n") if ln.strip()]
