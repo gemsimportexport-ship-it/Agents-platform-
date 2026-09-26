@@ -407,8 +407,18 @@ def decide(conn, cfg):
             # result, an order of magnitude fewer fuzzy blends.
             route_label = None
             is_confusing = False
+            # A valid amount is a HARD gate for AUTO_CREATE: without an amount read
+            # from the receipt, an auto-created Zoho entry would be zero/blank — a
+            # corrupt entry. A caption with no attached screenshot (so no OCR amount)
+            # must ASK_GROUP, never auto-create. (The config lists "valid amount" as
+            # one of the 5 gates; it was missing from this precondition.)
+            try:
+                _amt = float(rec["amount"]) if rec["amount"] is not None else 0.0
+            except (TypeError, ValueError):
+                _amt = 0.0
+            valid_amount = _amt > 0
             auto_precond = (conf >= auto_thr and strong and auto_eligible_type
-                            and after_cutoff)
+                            and after_cutoff and valid_amount)
             if auto_precond:
                 from_disp, from_type, _fs, from_confusing = resolve_account(
                     left, conn, cfg, customers, vendors, aliases, prep=prep)
