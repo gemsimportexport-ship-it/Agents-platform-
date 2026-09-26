@@ -80,20 +80,17 @@ def run_vision(paths):
 
 
 def _text_has_amount(text, cfg):
-    """True if the OCR text contains a plausible rupee amount (same detection the
-    field parser uses, minus the ID-masking — a cheap 'did we read an amount?' gate)."""
+    """True only if the FULL field parser would extract an amount from this text.
+    Reusing parse_fields makes the fallback gate and the real parser a single source
+    of truth — they can never disagree. The old cheap regex here false-positived on
+    noise tokens (masked account digits, a stray '7'/'R'), which skipped the Google
+    Vision fallback on receipts whose amount Windows OCR never read (e.g. 8ekvf)."""
     if not text or not text.strip():
         return False
-    max_amt = cfg.get("thresholds", "max_receipt_amount", default=5000000)
-    for m in re.finditer(r"(?:[\u00b7\u20b9R7*]|Rs\.?)\s?([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{2,6})", text):
-        raw = m.group(1)
-        try:
-            val = int(raw.replace(",", ""))
-        except ValueError:
-            continue
-        if 0 < val <= max_amt:
-            return True
-    return False
+    try:
+        return parse_fields("_gate_", text, cfg).get("amount") is not None
+    except Exception:
+        return False
 
 
 def detect_app(T):
