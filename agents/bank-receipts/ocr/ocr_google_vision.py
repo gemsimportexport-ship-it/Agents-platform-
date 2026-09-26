@@ -15,6 +15,27 @@ account JSON key (key_path). Auth is via GOOGLE_APPLICATION_CREDENTIALS pointed
 at that key file — set per-call so nothing else in the process is affected.
 """
 import os
+import sys
+
+
+def _ensure_stdlib_platform():
+    """This project has its own top-level 'platform/' package that shadows Python's
+    stdlib 'platform'. The google-cloud-vision client calls platform.python_version()
+    internally, which crashes with "module 'platform' has no attribute 'python_version'"
+    whenever the pipeline runs from the repo root (so the shadow is on sys.path). Load
+    the REAL stdlib platform by file and pin it into sys.modules so the google libs see
+    it, regardless of sys.path order. Safe + idempotent."""
+    mod = sys.modules.get("platform")
+    if mod is not None and hasattr(mod, "python_version"):
+        return  # already the real one
+    import importlib.util
+    import sysconfig
+    stdlib_dir = sysconfig.get_paths()["stdlib"]
+    real_path = os.path.join(stdlib_dir, "platform.py")
+    spec = importlib.util.spec_from_file_location("platform", real_path)
+    real = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real)
+    sys.modules["platform"] = real
 
 
 def recognize(image_path, key_path):
@@ -22,6 +43,7 @@ def recognize(image_path, key_path):
     Raises on any failure (caller decides whether to swallow)."""
     if not key_path or not os.path.isfile(key_path):
         raise RuntimeError(f"google vision key not found: {key_path!r}")
+    _ensure_stdlib_platform()
     # Point the client at the service-account key. Set it in-process only.
     os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = key_path
     from google.cloud import vision  # imported lazily so the lib is only needed on the VPS
