@@ -83,7 +83,39 @@ def pull(base, org, tok, endpoint, key, pages):
     return rows
 
 
+def _cache_stamp_path(cfg):
+    return os.path.join(os.path.dirname(cfg.path("database")), ".zoho_cache_ts")
+
+
+def _cache_is_fresh(conn, cfg):
+    """True if the local zoho_payments cache was refreshed within the TTL window
+    AND actually holds rows. Avoids re-downloading ~7.7k payments (~2 min) every run."""
+    ttl_hours = cfg.get("thresholds", "zoho_cache_ttl_hours", default=6)
+    if not ttl_hours or ttl_hours <= 0:
+        return False
+    if os.environ.get("BR_FORCE_ZOHO_CACHE"):
+        return False
+    stamp = _cache_stamp_path(cfg)
+    if not os.path.isfile(stamp):
+        return False
+    try:
+        age_h = (time.time() - os.path.getmtime(stamp)) / 3600.0
+    except OSError:
+        return False
+    if age_h >= ttl_hours:
+        return False
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM zoho_payments").fetchone()[0]
+    except Exception:
+        return False
+    return n > 0
+
+
 def cache_payments(conn, cfg, pages=20):
+    if _cache_is_fresh(conn, cfg):
+        n = conn.execute("SELECT COUNT(*) FROM zoho_payments").fetchone()[0]
+        log.info("Zoho cache fresh (%d payments, TTL not elapsed) - skipping re-download", n)
+        return n, 0
     zc = zoho_creds(cfg)
     base = zc["books_base_url"]
     org = zc["organization_id"]
@@ -113,6 +145,11 @@ def cache_payments(conn, cfg, pages=20):
     log.info("Cached %d customer + %d vendor payments", len(cps), len(vps))
 
     seed_aliases(conn, cfg, cps, vps)
+    try:
+        with open(_cache_stamp_path(cfg), "w") as f:
+            f.write(str(time.time()))
+    except OSError as e:
+        log.warning("could not write zoho cache stamp: %s", e)
     return len(cps), len(vps)
 
 
