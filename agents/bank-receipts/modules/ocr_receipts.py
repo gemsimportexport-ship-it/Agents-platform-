@@ -31,7 +31,13 @@ def sha256(path):
 
 def run_vision(paths):
     """OCR a batch via the pluggable engine (Apple Vision on macOS, Windows.Media.Ocr
-    on Windows). Returns {path: ocr_text}. Engine auto-selected by platform."""
+    on Windows). Returns {path: ocr_text}. Engine auto-selected by platform.
+
+    Google Vision FALLBACK: if the on-device engine reads NO amount from a receipt
+    (Windows.Media.Ocr drops the right-aligned rupee amount), and ocr.vision_fallback
+    is on with a valid ocr.vision_key, re-OCR that one image with Google Vision and
+    APPEND its text. Cloud OCR runs only on the misses, so cost/quota stays tiny.
+    """
     import os as _os
     import sys as _sys
     ocr_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "ocr")
@@ -41,15 +47,53 @@ def run_vision(paths):
     spec = importlib.util.spec_from_file_location("ocr_engine", _os.path.join(ocr_dir, "ocr_engine.py"))
     engine = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(engine)
+
+    cfg = load()
+    vision_fallback = bool(cfg.get("ocr", "vision_fallback", default=False))
+    vision_key = cfg.get("ocr", "vision_key", default="") or ""
+    # Resolve a relative key path against the bank-receipts dir.
+    if vision_key and not _os.path.isabs(vision_key):
+        vision_key = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), vision_key)
+
     blocks = {}
     for p in paths:
         try:
             lines = engine.recognize(p, engine="auto")
-            blocks[p] = "\n".join(lines)
+            text = "\n".join(lines)
         except Exception as e:
             log.error("OCR failed for %s: %s", _os.path.basename(p), e)
-            blocks[p] = ""
+            text = ""
+        # Fallback to Google Vision only when on-device OCR found no amount.
+        if vision_fallback and vision_key and not _text_has_amount(text, cfg):
+            try:
+                vlines = engine.recognize(p, engine="google_vision", vision_key=vision_key)
+                vtext = "\n".join(vlines)
+                if vtext.strip():
+                    log.info("Google Vision fallback used for %s", _os.path.basename(p))
+                    # Append Vision text so a later amount parse can find the rupee amount,
+                    # while keeping the on-device text (UTR/date/name already read fine).
+                    text = (text + "\n" + vtext).strip() if text.strip() else vtext
+            except Exception as e:
+                log.error("Google Vision fallback failed for %s: %s", _os.path.basename(p), e)
+        blocks[p] = text
     return blocks
+
+
+def _text_has_amount(text, cfg):
+    """True if the OCR text contains a plausible rupee amount (same detection the
+    field parser uses, minus the ID-masking — a cheap 'did we read an amount?' gate)."""
+    if not text or not text.strip():
+        return False
+    max_amt = cfg.get("thresholds", "max_receipt_amount", default=5000000)
+    for m in re.finditer(r"(?:[\u00b7\u20b9R7*]|Rs\.?)\s?([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{2,6})", text):
+        raw = m.group(1)
+        try:
+            val = int(raw.replace(",", ""))
+        except ValueError:
+            continue
+        if 0 < val <= max_amt:
+            return True
+    return False
 
 
 def detect_app(T):

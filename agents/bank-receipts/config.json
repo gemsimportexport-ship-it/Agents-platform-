@@ -61,7 +61,10 @@
   },
 
   "ocr": {
-    "engine": "apple_vision",
+    "_comment": "engine: apple_vision (mac dev) | windows_ocr (VPS) | auto (pick by OS). vision_fallback: when on-device OCR reads NO amount, re-OCR that image with Google Cloud Vision (reads the right-aligned rupee amount on-device OCR drops). vision_key: path to the service-account JSON (relative to bank-receipts dir, or absolute). Cloud OCR runs only on the misses, so it stays within the free 1000/month tier.",
+    "engine": "auto",
+    "vision_fallback": true,
+    "vision_key": "vision_key.json",
     "bank_name_fixes": {"VYES BANK": "YES BANK"}
   },
 

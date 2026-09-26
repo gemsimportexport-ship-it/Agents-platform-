@@ -49,7 +49,17 @@ def _windows_ocr(image_path):
     return [ln for ln in proc.stdout.split("\n") if ln.strip()]
 
 
-def recognize(image_path, engine="auto"):
+def _google_vision(image_path, key_path):
+    """Cloud fallback: Google Cloud Vision (reads the rupee amount on-device OCR misses)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "ocr_google_vision", os.path.join(HERE, "ocr_google_vision.py"))
+    gv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gv)
+    return gv.recognize(image_path, key_path)
+
+
+def recognize(image_path, engine="auto", vision_key=None):
     if engine == "auto":
         # NB: use sys.platform, NOT the stdlib 'platform' module — this project has
         # its own top-level 'platform' package that shadows it.
@@ -58,4 +68,6 @@ def recognize(image_path, engine="auto"):
         return _apple_vision(image_path)
     if engine == "windows_ocr":
         return _windows_ocr(image_path)
+    if engine == "google_vision":
+        return _google_vision(image_path, vision_key)
     raise ValueError(f"unknown OCR engine: {engine}")
