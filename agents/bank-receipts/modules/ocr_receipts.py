@@ -155,6 +155,27 @@ def parse_fields(fname, T, cfg):
             continue
         if "," in raw or val <= 999999:
             cands.append((val, "," in raw))
+    # Cloud-OCR (Google Vision) fallback: the rupee glyph and the amount can land on
+    # SEPARATE, non-adjacent lines, and Vision sometimes reads the ₹ sign as Devanagari
+    # '५' (U+096B). When no inline amount matched AND a rupee sign is present, scan ONLY
+    # the region from the FIRST rupee sign to the end of the text (the amount sits at/after
+    # the sign on these layouts), after stripping date/time tokens so 2026/dd/mm/HH:MM are
+    # never read as an amount. Gated on a rupee sign so it never fires on amount-less text.
+    # This recovers the '10' Windows OCR dropped on 8ekvf (sign and amount lines apart).
+    if not cands:
+        sign = re.search(r"[\u20b9\u096b]|Rs\.?", T_amt)
+        if sign:
+            region = T_amt[sign.start():]
+            # remove full dates (26 Sep 2026), bare years, and clock times so they can't win
+            region = re.sub(r"\d{1,2}\s+[A-Za-z]{3,9}\.?\s+20\d{2}", " ", region)
+            region = re.sub(r"\b20\d{2}\b", " ", region)
+            region = re.sub(r"\b\d{1,2}:\d{2}\b", " ", region)
+            for m in re.finditer(r"(?<![\d,:])([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{1,6})(?![\d,:])", region):
+                raw = m.group(1)
+                val = int(raw.replace(",", ""))
+                if val <= 0 or val > max_amt:
+                    continue
+                cands.append((val, "," in raw))
     if cands:
         grouped = [v for v, g in cands if g]
         pool = grouped if grouped else [v for v, _ in cands]
