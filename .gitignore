@@ -1,6 +1,11 @@
 # Secrets — NEVER commit
 .env
 
+# Google Vision service-account key (secret — lives only on the VPS)
+agents/*/vision_key.json
+agents/*/bank-receipts-ocr-*.json
+**/*-service-account*.json
+
 # Runtime data (regenerated on the VPS)
 agents/*/data/*.db
 agents/*/data/*.db-wal
