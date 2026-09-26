@@ -25,11 +25,15 @@ print("\n=== AUTO_CREATE drafts (would create + reply AUTO DONE) ===")
 for r in c.execute("SELECT caption, customer_match, confidence, zoho_payload "
                    "FROM auto_decisions WHERE decision='AUTO_CREATE' LIMIT 10"):
     route = ""
+    amount = None
     try:
-        route = (json.loads(r["zoho_payload"] or "{}").get("route_label") or "")
+        pl = json.loads(r["zoho_payload"] or "{}")
+        route = pl.get("route_label") or ""
+        amount = pl.get("amount")
     except Exception:
         pass
-    line = "  '%s' -> %s (%.2f)" % (r["caption"], r["customer_match"], r["confidence"])
+    amt = ("Rs%s" % amount) if amount is not None else "amount=?"
+    line = "  '%s' -> %s (%.2f)  [%s]" % (r["caption"], r["customer_match"], r["confidence"], amt)
     if route:
         line += "   [%s]" % route
     print(line)
