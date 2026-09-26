@@ -88,10 +88,27 @@ def parse_fields(fname, T, cfg):
     out["txn_id"] = m.group(1) if m else None
 
     # amount: comma-grouped or <=6 digit, sign rendered as . · ₹ R 7 *
+    # First mask out ID/reference lines (UPI/transaction/CRED/Ref/UPI ID/account)
+    # so their long digit runs can never be read as an amount. This is what let a
+    # UPI transaction ID like "697996609859" surface "996609" as a bogus amount.
+    T_amt = re.sub(
+        r"(?im)^.*\b(?:UPI(?:\s+transaction)?\s*ID|transaction\s*ID|CRED\s*transaction\s*ID|"
+        r"txn\s*id|ref(?:erence)?\s*(?:no|number|id)?|UTR|account|a/c)\b.*$",
+        " ", T)
+    # Also drop any standalone run of 7+ digits (phone / account / txn id — never an amount)
+    T_amt = re.sub(r"\d{7,}", " ", T_amt)
+
+    max_amt = cfg.get("thresholds", "max_receipt_amount", default=5000000)
     cands = []
-    for m in re.finditer(r"(?:[\u00b7\u20b9R7*]|Rs\.?)\s?([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{2,6})", T):
+    for m in re.finditer(r"(?:[\u00b7\u20b9R7*]|Rs\.?)\s?([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{2,6})", T_amt):
         raw = m.group(1)
+        # '7' as a rupee-sign is only valid when it is NOT part of a longer digit run:
+        # reject a match whose preceding char is also a digit (e.g. inside "7996609").
+        if m.start() > 0 and T_amt[m.start()] == "7" and m.start() >= 1 and T_amt[m.start() - 1].isdigit():
+            continue
         val = int(raw.replace(",", ""))
+        if val <= 0 or val > max_amt:
+            continue
         if "," in raw or val <= 999999:
             cands.append((val, "," in raw))
     if cands:

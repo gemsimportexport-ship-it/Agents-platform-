@@ -55,7 +55,8 @@
   "thresholds": {
     "ocr_min_confidence": 0.55,
     "similar_payment_window_hours": 48,
-    "fuzzy_party_min_score": 0.82
+    "fuzzy_party_min_score": 0.82,
+    "max_receipt_amount": 5000000
   },
 
   "ocr": {
