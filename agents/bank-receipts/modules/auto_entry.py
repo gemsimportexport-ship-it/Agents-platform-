@@ -20,8 +20,18 @@ import re
 import sys
 import json
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 log_prefix = "auto_entry"
+
+
+@lru_cache(maxsize=100000)
+def _ratio(a, b):
+    """Cached string-similarity ratio. auto_entry compares the SAME token pairs
+    (and the same normalized full-name pairs) over and over across ~740 records x
+    hundreds of Zoho names; memoizing collapses those repeats — same result,
+    far fewer SequenceMatcher constructions."""
+    return SequenceMatcher(None, a, b).ratio()
 
 DECISION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS auto_decisions (
@@ -190,7 +200,7 @@ def score_party(party_raw, customers, aliases):
         for ct in ctoks:
             if pt == ct:
                 return 1.0
-            r = SequenceMatcher(None, pt, ct).ratio()
+            r = _ratio(pt, ct)
             # shared 3-letter prefix + decent ratio (bander/bhander, sawal/sawalg)
             if len(pt) >= 3 and len(ct) >= 3 and pt[:3] == ct[:3] and r >= 0.6:
                 best = max(best, 0.9)
@@ -211,7 +221,7 @@ def score_party(party_raw, customers, aliases):
         # fraction of caption tokens that hit a name token
         hits = sum(tok_hit(pt, ctoks) for pt in ptokens)
         cover = hits / max(len(ptokens), 1)
-        ratio = SequenceMatcher(None, pn, cn).ratio()
+        ratio = _ratio(pn, cn)
         s = 0.75 * cover + 0.25 * ratio
         # When EVERY meaningful caption token matches a name token AND every name
         # token is covered too (near-exact name, ignoring the phone number Zoho
@@ -271,7 +281,7 @@ def already_booked(conn, rec, best_customer=None):
                     "SELECT party, account_name FROM zoho_payments "
                     "WHERE kind='customer' AND amount=? AND date=?", (amount, date)):
                 if _pnorm(p["party"]) and (_pnorm(p["party"]) == cust
-                                           or SequenceMatcher(None, _pnorm(p["party"]), cust).ratio() >= 0.9):
+                                           or _ratio(_pnorm(p["party"]), cust) >= 0.9):
                     return True
     return False
 
@@ -387,17 +397,28 @@ def decide(conn, cfg):
             # AUTO DONE reply can show "FROM (type) to TO (type)". Also detect a
             # 'confusing' name that matches customer AND vendor strongly — those
             # must be ASKED, never auto-created (user's rule).
-            from_disp, from_type, _fs, from_confusing = resolve_account(
-                left, conn, cfg, customers, vendors, aliases, prep=prep)
-            to_disp, to_type, _ts, to_confusing = resolve_account(
-                right, conn, cfg, customers, vendors, aliases, prep=prep)
+            #
+            # resolve_account runs 8 fuzzy blends per call (4 books x 2 sides) and
+            # was the single biggest cost — ~58s across all 742 records. It only
+            # feeds route_label (AUTO_CREATE payload) and is_confusing (an
+            # AUTO_CREATE veto), so a record that already fails the cheap
+            # pre-conditions below can NEVER become AUTO_CREATE and does not need
+            # it. Compute it ONLY for the handful of near-eligible records — same
+            # result, an order of magnitude fewer fuzzy blends.
             route_label = None
-            if from_disp and to_disp:
-                route_label = f"{from_disp} ({from_type}) to {to_disp} ({to_type})"
-            is_confusing = from_confusing or to_confusing
+            is_confusing = False
+            auto_precond = (conf >= auto_thr and strong and auto_eligible_type
+                            and after_cutoff)
+            if auto_precond:
+                from_disp, from_type, _fs, from_confusing = resolve_account(
+                    left, conn, cfg, customers, vendors, aliases, prep=prep)
+                to_disp, to_type, _ts, to_confusing = resolve_account(
+                    right, conn, cfg, customers, vendors, aliases, prep=prep)
+                if from_disp and to_disp:
+                    route_label = f"{from_disp} ({from_type}) to {to_disp} ({to_type})"
+                is_confusing = from_confusing or to_confusing
 
-            if (conf >= auto_thr and strong and auto_eligible_type
-                    and after_cutoff and not is_confusing):
+            if auto_precond and not is_confusing:
                 decision = "AUTO_CREATE"
             elif not after_cutoff:
                 # HISTORICAL caption (before the go-live cutoff): it is already in
