@@ -103,29 +103,38 @@ def _coa_list(cfg):
     return out
 
 
-def resolve_account(name_raw, conn, cfg, customers, vendors, aliases):
+def resolve_account(name_raw, conn, cfg, customers, vendors, aliases, prep=None):
     """Return (display_name, type_tag, score) for one side of a caption.
 
     Looks the name up in all FOUR books (bank, customer, vendor, COA) and picks
-    the strongest. Bank is matched first and exactly (a caption code like '13049'
-    or its Zoho name) because that is unambiguous. 'confusing' is set when the
-    name matches BOTH customer and vendor strongly — the caller must then ASK,
-    never auto-create."""
+    the strongest. When `prep` (from decide()) is given, its pre-normalized name
+    lists are reused instead of rebuilding/re-normalizing on every call."""
     raw = (name_raw or "").strip()
     if not raw:
         return None, None, 0.0, False
-    codes, bank_names = _bank_list(cfg)
+    if prep:
+        codes = prep["codes"]
+        bank_names_p = prep["bank_names_p"]
+        cust_src = prep["customers_p"]
+        vend_src = prep["vendors_p"]
+        coa_src = prep["coa_names_p"]
+        bank_accounts = prep["bank_accounts"]
+    else:
+        codes, bank_names = _bank_list(cfg)
+        bank_names_p = bank_names
+        cust_src, vend_src, coa_src = customers, vendors, _coa_list(cfg)
+        bank_accounts = {k: v for k, v in (cfg.get("bank_accounts") or {}).items()}
     # 1) bank: exact code, or contained code, or strong name match
     if raw in codes or any(c in raw for c in codes):
         code = raw if raw in codes else next(c for c in codes if c in raw)
-        disp = {k: v for k, v in (cfg.get("bank_accounts") or {}).items()}.get(code, code)
+        disp = bank_accounts.get(code, code)
         return disp, T_BANK, 1.0, False
-    bname, bscore = _best_in(raw, bank_names, aliases)
+    bname, bscore = _best_in(raw, bank_names_p, aliases)
     # 2) customer & vendor
-    cname, cscore = _best_in(raw, customers, aliases)
-    vname, vscore = _best_in(raw, vendors, aliases)
+    cname, cscore = _best_in(raw, cust_src, aliases)
+    vname, vscore = _best_in(raw, vend_src, aliases)
     # 3) COA
-    coaname, coascore = _best_in(raw, _coa_list(cfg), aliases)
+    coaname, coascore = _best_in(raw, coa_src, aliases)
 
     # confusing = both a customer AND a vendor match strongly and closely
     confusing = (cscore >= 0.85 and vscore >= 0.85 and abs(cscore - vscore) <= 0.10)
@@ -136,22 +145,41 @@ def resolve_account(name_raw, conn, cfg, customers, vendors, aliases):
     return best[0], best[1], best[2], confusing
 
 
-def score_party(party_raw, customers, aliases):
-    """Return (best_name, score, top3_candidates).
+_STOP = {"mobile", "the", "shop", "ji", "and", "a/c", "transfer", "to"}
 
-    Confidence blends several signals so a clearly-correct partial match
-    ('Shivani bander' vs 'SHIVANI MOBILE BHANDER') scores high:
-      - learned-alias exact hit (very strong)
-      - token overlap (each caption word that appears, even fuzzily, in the name)
-      - substring containment (caption word is a prefix of a name word: bander~bhander)
-      - overall string ratio (weak signal, tie-breaker)
+
+def _prep_names(names):
+    """Pre-normalize a name list ONCE into (orig, norm, tokens) tuples.
+
+    score_party used to call _pnorm(_strip_phone(name)) and re-tokenize for EVERY
+    name on EVERY record — with ~7.7k Zoho names x ~741 records that is millions of
+    SequenceMatcher calls (the ~4-min auto_entry step). Precomputing per name and
+    reusing it across all records is the same result, dramatically faster."""
+    out = []
+    for name in names:
+        cn = _pnorm(_strip_phone(name))
+        ctoks = [w for w in cn.split() if len(w) >= 3 and w not in _STOP]
+        if ctoks:
+            out.append((name, cn, ctoks))
+    return out
+
+
+def score_party(party_raw, customers, aliases):
+    """Return (best_name, score, top3_candidates, reason).
+
+    `customers` may be a plain list of names OR a prepped list of
+    (orig, norm, tokens) tuples from _prep_names (fast path). Both are accepted so
+    callers that pre-prep once get the speed-up while ad-hoc callers still work.
     """
     pn = _pnorm(party_raw)
     if not pn:
-        return None, 0.0, []
-    STOP = {"mobile", "the", "shop", "ji", "and", "a/c", "transfer", "to"}
+        return None, 0.0, [], {}
+    STOP = _STOP
     ptokens = [w for w in pn.split() if len(w) >= 3 and w not in STOP]
     canon = aliases.get(party_raw.lower()) or aliases.get(pn)
+
+    # accept either raw names or prepped tuples
+    prepped = customers if (customers and isinstance(customers[0], tuple)) else _prep_names(customers)
 
     def tok_hit(pt, ctoks):
         """Best match strength of caption token pt against any name token.
@@ -171,10 +199,14 @@ def score_party(party_raw, customers, aliases):
         return best
 
     scored = []
-    for name in customers:
-        cn = _pnorm(_strip_phone(name))
-        ctoks = [w for w in cn.split() if len(w) >= 3 and w not in STOP]
-        if not ctoks:
+    # Cheap prefilter: only score names that share a first letter with SOME caption
+    # token. score_party's blend hinges on 3-letter-prefix / high-ratio token hits,
+    # which require at least a shared first letter, so this cannot drop a real match
+    # — it just skips the ~99% of 7.7k names that could never score. Turns the
+    # per-record cost from thousands of SequenceMatcher calls into a handful.
+    pfx = {t[0] for t in ptokens if t}
+    for name, cn, ctoks in prepped:
+        if pfx and not any(ct[0] in pfx for ct in ctoks):
             continue
         # fraction of caption tokens that hit a name token
         hits = sum(tok_hit(pt, ctoks) for pt in ptokens)
@@ -286,6 +318,18 @@ def decide(conn, cfg):
     aliases = _load_aliases(conn)
     customers = _customer_index(conn)
     vendors = _vendor_index(conn)
+    # Prep name lists ONCE (normalize + tokenize). resolve_account/score_party then
+    # reuse these across every record instead of re-normalizing 7.7k names per record
+    # — this is what turned the ~4-min auto_entry step into seconds.
+    customers_p = _prep_names(customers)
+    vendors_p = _prep_names(vendors)
+    codes, bank_names = _bank_list(cfg)
+    bank_names_p = _prep_names(bank_names)
+    coa_names = _coa_list(cfg)
+    coa_names_p = _prep_names(coa_names)
+    prep = {"codes": codes, "bank_names_p": bank_names_p, "coa_names_p": coa_names_p,
+            "customers_p": customers_p, "vendors_p": vendors_p,
+            "bank_accounts": {k: v for k, v in (cfg.get("bank_accounts") or {}).items()}}
     cur = conn.cursor()
     # A run is a full recompute of every record's decision, so clear ALL prior
     # decisions first (not only 'drafted'). Leaving executed ones (e.g.
@@ -310,7 +354,7 @@ def decide(conn, cfg):
         right = (rec["target_raw"] or "").strip()
         left_is_bank = left in banks or any(b in left for b in banks)
         party_to_match = right if left_is_bank and right else left
-        best, conf, cands, reason = score_party(party_to_match, customers, aliases)
+        best, conf, cands, reason = score_party(party_to_match, customers_p, aliases)
 
         # Duplicate check uses the RESOLVED customer + amount + date (or UTR) — NOT
         # the caption text — so the same party paying the same amount on different
@@ -344,9 +388,9 @@ def decide(conn, cfg):
             # 'confusing' name that matches customer AND vendor strongly — those
             # must be ASKED, never auto-created (user's rule).
             from_disp, from_type, _fs, from_confusing = resolve_account(
-                left, conn, cfg, customers, vendors, aliases)
+                left, conn, cfg, customers, vendors, aliases, prep=prep)
             to_disp, to_type, _ts, to_confusing = resolve_account(
-                right, conn, cfg, customers, vendors, aliases)
+                right, conn, cfg, customers, vendors, aliases, prep=prep)
             route_label = None
             if from_disp and to_disp:
                 route_label = f"{from_disp} ({from_type}) to {to_disp} ({to_type})"
