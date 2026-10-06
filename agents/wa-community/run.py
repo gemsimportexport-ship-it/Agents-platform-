@@ -28,7 +28,11 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))     # agents-platform root
-sys.path.insert(0, ROOT)
+# Both must be importable: ROOT for 'shared.*', HERE for sibling modules
+# (db, zoho, wa_bridge) when the platform runner loads this file by path.
+for _p in (ROOT, HERE):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from shared import config as shared_config          # noqa: E402
 from shared import log as shared_log                # noqa: E402
