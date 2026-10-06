@@ -1,0 +1,4 @@
+# Runtime state — never commit (per-VPS, rebuilt at runtime)
+data/
+__pycache__/
+*.pyc

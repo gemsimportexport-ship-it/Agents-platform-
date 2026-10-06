@@ -37,6 +37,15 @@
       "enabled": true,
       "mem_cap_mb": 200,
       "description": "Daily bank-receipts summary to Telegram"
+    },
+    {
+      "name": "wa-community",
+      "type": "scheduled",
+      "entrypoint": "agents.wa-community.run:main",
+      "schedule": "0 10 * * *",
+      "enabled": true,
+      "mem_cap_mb": 300,
+      "description": "Daily: add billed Zoho customers to WhatsApp Community (or invite + 7-day reminders), report to Telegram"
     }
   ]
 }

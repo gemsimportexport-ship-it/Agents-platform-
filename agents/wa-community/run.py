@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""wa-community :: run — daily WhatsApp Community auto-add agent.
+
+Daily process (spec):
+  1. Fetch invoices created since the previous run (high-water mark in DB).
+  2. Identify unique billed customers; extract each WhatsApp number.
+  3. For each not already 'joined':
+       - try auto-add to the Community (Scenario 1) if enabled + add_group_jid set;
+       - on success -> status 'joined';
+       - on failure (privacy/invite-only) -> send personal invite link, status 'invited'.
+  4. For 'invited' customers who still haven't joined: send one reminder/day,
+     up to 7. After the 7th with no join -> flag 'manual', alert Telegram.
+  5. Send the daily progress report to the GNG AUTOMATION Telegram group.
+
+Run modes: dry-run (default; plans + reports, no WA sends/adds, no status writes
+from live actions) and live. Reuses zoho-cp-sync Zoho creds, the Baileys WA
+session (via wa_bridge files), and the Telegram router (shared.notify).
+
+Usage:
+    python run.py                 # dry-run
+    python run.py --live          # live
+    python run.py --report-only   # just rebuild + resend today's report
+"""
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))     # agents-platform root
+sys.path.insert(0, ROOT)
+
+from shared import config as shared_config          # noqa: E402
+from shared import log as shared_log                # noqa: E402
+from shared import notify                           # noqa: E402
+
+import db as cdb                                     # noqa: E402
+import zoho as zoho_mod                              # noqa: E402
+from wa_bridge import WaBridge                       # noqa: E402
+
+log = shared_log.get_logger("wa-community")
+
+
+def _cfg():
+    with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _p(rel):
+    """Resolve a config-relative path under the agent dir."""
+    return rel if os.path.isabs(rel) else os.path.join(HERE, rel)
+
+
+def _today_str():
+    return datetime.now().strftime("%d-%b-%Y")
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def _hours_since(iso_ts):
+    if not iso_ts:
+        return 1e9
+    try:
+        then = datetime.fromisoformat(iso_ts)
+    except ValueError:
+        return 1e9
+    now = datetime.now(then.tzinfo) if then.tzinfo else datetime.now()
+    return (now - then).total_seconds() / 3600.0
+
+
+def build_report(stats, mode):
+    lines = [
+        "📊 WhatsApp Community Daily Report",
+        "",
+        f"Date: {_today_str()}" + ("  [DRY-RUN]" if mode == "dry-run" else ""),
+        "",
+        f"Invoices Checked:\n{stats['invoices']}",
+        "",
+        f"Unique Customers:\n{stats['unique_customers']}",
+        "",
+        f"Already in Community:\n{stats['already_in']}",
+        "",
+        f"New Members Added:\n{stats['added']}",
+        "",
+        f"Invitation Messages Sent:\n{stats['invites']}",
+        "",
+    ]
+    for n in range(1, 8):
+        lines.append(f"Reminder {n} Sent:\n{stats['reminders'].get(n, 0)}")
+        lines.append("")
+    lines += [
+        f"Manual Follow-up Required:\n{stats['manual']}",
+        "",
+        f"No WhatsApp Number:\n{stats['no_number']}",
+        "",
+        f"Errors:\n{stats['errors']}",
+        "",
+        "Completed Successfully ✅" if stats['errors'] == 0 else "Completed With Errors ⚠",
+    ]
+    return "\n".join(lines)
+
+
+def manual_alert_text(name, phone):
+    return (
+        "⚠️ Manual Follow-up Required\n\n"
+        f"Customer:\n{name}\n\n"
+        f"Phone:\n{phone}\n\n"
+        "Status:\nNot joined after 7 reminders.\n\n"
+        "Please contact the customer manually."
+    )
+
+
+def run(mode):
+    cfg = _cfg()
+    emergency = bool(cfg["run"].get("emergency_stop"))
+    live = (mode == "live") and not emergency
+    cc = cfg["whatsapp"].get("country_code", "91")
+    link = cfg["community"].get("invite_link", "")
+    add_group = cfg["community"].get("add_group_jid", "")
+    attempt_add = bool(cfg["community"].get("attempt_auto_add")) and bool(add_group)
+
+    conn = cdb.connect(_p(os.path.join("data", cdb.DB_FILENAME)))
+    bridge = WaBridge(
+        _p(cfg["whatsapp"]["commands_file"]),
+        _p(cfg["whatsapp"]["results_file"]),
+        wait_secs=cfg["whatsapp"].get("result_wait_secs", 120),
+        logger=log,
+    )
+
+    stats = {"invoices": 0, "unique_customers": 0, "already_in": 0, "added": 0,
+             "invites": 0, "reminders": {}, "manual": 0, "no_number": 0, "errors": 0}
+    sends_this_run = 0
+    max_sends = cfg["whatsapp"].get("max_sends_per_run", 150)
+
+    # ---- 1. Zoho: fetch invoices since high-water mark ----
+    try:
+        creds = zoho_mod.load_credentials(
+            os.environ.get("ZOHO_CREDENTIALS", cfg["zoho"]["credentials_path"]),
+            shared_config.env,
+        )
+        client = zoho_mod.ZohoClient(
+            creds,
+            timeout=cfg["zoho"].get("http_timeout_secs", 90),
+            retries=cfg["zoho"].get("http_retries", 4),
+            backoff=cfg["zoho"].get("http_backoff_secs", 5),
+            logger=log,
+        )
+        client.refresh_token()
+    except Exception as e:
+        log.error("Zoho init failed: %s", e)
+        notify.send(f"⚠️ WhatsApp Community agent: Zoho connection FAILED.\n{e}",
+                    group=cfg["notifications"]["group"])
+        return {"error": str(e)}
+
+    last_date = cdb.get_meta(conn, "last_invoice_date")
+    if not last_date:
+        lb = cfg["zoho"].get("lookback_days_first_run", 1)
+        last_date = (datetime.now() - timedelta(days=lb)).strftime("%Y-%m-%d")
+
+    try:
+        invoices = client.fetch_invoices_since(last_date, cfg["zoho"].get("invoice_page_size", 200))
+    except Exception as e:
+        log.error("invoice fetch failed: %s", e)
+        notify.send(f"⚠️ WhatsApp Community agent: invoice fetch FAILED.\n{e}",
+                    group=cfg["notifications"]["group"])
+        return {"error": str(e)}
+
+    stats["invoices"] = len(invoices)
+    unique = zoho_mod.unique_billed_customers(invoices)
+    stats["unique_customers"] = len(unique)
+    log.info("fetched %d invoices since %s -> %d unique customers",
+             len(invoices), last_date, len(unique))
+
+    newest_date = last_date
+    for cid, meta in unique.items():
+        if meta["first_date"] and meta["first_date"] > newest_date:
+            newest_date = meta["first_date"]
+
+    # ---- 2+3. process each newly-billed customer ----
+    for cid, meta in unique.items():
+        try:
+            existing = cdb.get_customer(conn, cid)
+            # resolve number: prefer existing stored number, else fetch contact
+            number, src, name = None, "none", meta["customer_name"]
+            if existing and existing["mobile"]:
+                number, src = existing["mobile"], existing["number_source"]
+            else:
+                contact = client.fetch_customer(cid)
+                dn = contact.get("contact_name") or meta["customer_name"] or ""
+                name = contact.get("contact_name") or meta["customer_name"] or dn
+                number, src = zoho_mod.extract_number(
+                    dn, contact.get("phone"), contact.get("mobile"), cc)
+
+            cdb.upsert_customer(conn, cid, name, number, src, meta["first_date"])
+            row = cdb.get_customer(conn, cid)
+
+            if not number:
+                stats["no_number"] += 1
+                cdb.set_status(conn, cid, row["community_status"],
+                               notes="no WhatsApp number")
+                continue
+
+            if row["community_status"] == "joined":
+                stats["already_in"] += 1
+                continue
+
+            # Pending/new OR already invited customers get processed in the
+            # reminder pass below for 'invited'; here we handle first contact.
+            if row["community_status"] == "pending":
+                added = False
+                if attempt_add:
+                    if live and sends_this_run < max_sends:
+                        res = bridge.add_to_community(number, add_group)
+                        sends_this_run += 1
+                        added = bool(res.get("ok"))
+                        if not added:
+                            log.info("auto-add refused for %s (%s): %s",
+                                     name, number, res.get("detail"))
+                    elif not live:
+                        log.info("[dry-run] would attempt auto-add %s (%s)", name, number)
+
+                if added:
+                    stats["added"] += 1
+                    cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                                   notes="auto-added")
+                else:
+                    # Scenario 2: send personal invite link
+                    msg = cfg["messages"]["invite"].format(name=name, link=link)
+                    if live and sends_this_run < max_sends:
+                        res = bridge.send_text(number, msg)
+                        sends_this_run += 1
+                        if res.get("ok"):
+                            stats["invites"] += 1
+                            cdb.set_status(conn, cid, "invited",
+                                           invite_sent_date=_now_iso(),
+                                           reminder_count=0, notes="invite sent")
+                        else:
+                            stats["errors"] += 1
+                            log.warning("invite send failed %s: %s", number, res.get("detail"))
+                    elif not live:
+                        stats["invites"] += 1
+                        log.info("[dry-run] would send invite to %s (%s)", name, number)
+        except Exception as e:
+            stats["errors"] += 1
+            log.exception("customer %s failed: %s", cid, e)
+
+    # ---- 4. reminder pass for 'invited' customers ----
+    rem_cfg = cfg["reminders"]
+    min_gap = rem_cfg.get("min_hours_between", 20)
+    max_rem = rem_cfg.get("max_reminders", 7)
+    for row in cdb.customers_awaiting_reminder(conn):
+        try:
+            # spacing: don't double-send within the day
+            if _hours_since(row["last_reminder_date"] or row["invite_sent_date"]) < min_gap:
+                continue
+            next_n = (row["reminder_count"] or 0) + 1
+            if next_n > max_rem:
+                # already past limit without flag — flag now
+                _flag_manual(conn, cfg, row, live, stats)
+                continue
+
+            msg = cfg["messages"]["reminder"].format(
+                name=row["customer_name"], n=next_n, link=link)
+            if live and sends_this_run < max_sends:
+                res = bridge.send_text(row["mobile"], msg)
+                sends_this_run += 1
+                if res.get("ok"):
+                    cdb.set_status(conn, row["customer_id"], "invited",
+                                   reminder_count=next_n, last_reminder_date=_now_iso())
+                    stats["reminders"][next_n] = stats["reminders"].get(next_n, 0) + 1
+                else:
+                    stats["errors"] += 1
+                    log.warning("reminder %d failed %s: %s", next_n, row["mobile"], res.get("detail"))
+                    continue
+            elif not live:
+                stats["reminders"][next_n] = stats["reminders"].get(next_n, 0) + 1
+                log.info("[dry-run] would send reminder %d to %s", next_n, row["customer_name"])
+                next_n = next_n  # no DB write in dry-run
+
+            # after the LAST reminder, flag manual + alert
+            if live and next_n >= max_rem:
+                _flag_manual(conn, cfg, cdb.get_customer(conn, row["customer_id"]),
+                             live, stats)
+        except Exception as e:
+            stats["errors"] += 1
+            log.exception("reminder for %s failed: %s", row["customer_id"], e)
+
+    # ---- advance the high-water mark ----
+    if live:
+        cdb.set_meta(conn, "last_invoice_date", newest_date)
+
+    # ---- 5. daily report to Telegram ----
+    report = build_report(stats, "live" if live else "dry-run")
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    cdb.record_run(conn, run_id, "live" if live else "dry-run",
+                   {"stats": {**stats, "reminders": {str(k): v for k, v in stats["reminders"].items()}},
+                    "last_invoice_date": newest_date})
+    notify.send(report, group=cfg["notifications"]["group"])
+    _persist_report(report, run_id)
+    log.info("run complete (%s): %s", "live" if live else "dry-run", json.dumps(stats, default=str))
+    conn.close()
+    return {"stats": stats, "report": report}
+
+
+def _flag_manual(conn, cfg, row, live, stats):
+    if row["manual_followup"]:
+        return
+    cdb.set_status(conn, row["customer_id"], "manual", manual_followup=True,
+                   manual_flagged_date=_now_iso(), notes="7 reminders, not joined")
+    stats["manual"] += 1
+    notify.send(manual_alert_text(row["customer_name"], row["mobile"]),
+                group=cfg["notifications"]["group"])
+    log.info("flagged manual follow-up: %s (%s)", row["customer_name"], row["mobile"])
+
+
+def _persist_report(report, run_id):
+    logs = os.path.join(HERE, "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, "latest_report.txt"), "w", encoding="utf-8") as f:
+        f.write(report)
+    with open(os.path.join(logs, f"report_{run_id}.txt"), "w", encoding="utf-8") as f:
+        f.write(report)
+
+
+def main():
+    mode = "live" if "--live" in sys.argv else "dry-run"
+    out = run(mode)
+    if "--report-only" in sys.argv:
+        print(out.get("report", ""))
+    else:
+        print(json.dumps({"mode": mode, **{k: v for k, v in out.items() if k != "report"}},
+                         indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()

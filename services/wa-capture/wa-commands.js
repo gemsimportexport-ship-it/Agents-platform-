@@ -1,0 +1,187 @@
+/**
+ * wa-commands.js — execute Community add/send commands on the LIVE Baileys socket.
+ *
+ * The wa-community Python agent appends JSON command lines to COMMANDS_FILE; this
+ * drainer (running INSIDE the existing wa-capture process, sharing its one socket
+ * and auth session) executes each new command and appends a result line to
+ * RESULTS_FILE. Running inside wa-capture is deliberate: a SECOND WhatsApp client
+ * on the same session corrupts it.
+ *
+ * Command: {"id","op":"add","number":"9198...","group_jid":"...@g.us"}
+ *          {"id","op":"send","number":"9198...","text":"..."}
+ * Result : {"id","ok":bool,"op","detail","code"?}
+ *
+ * A per-run day cap + inter-send gap are enforced here (the last-resort choke
+ * point) so no bug can flood WhatsApp and risk a ban — independent of the agent.
+ *
+ * Env:
+ *   WA_COMMUNITY_DIR     agent dir (default ../../agents/wa-community relative to this file)
+ *   WA_CMD_FILE          override commands file path
+ *   WA_RESULT_FILE       override results file path
+ *   WA_SEND_GAP_MS       gap between actions (default 8000)
+ *   WA_MAX_SENDS_PER_DAY hard daily cap (default 400)
+ */
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const AGENT_DIR = process.env.WA_COMMUNITY_DIR
+  || path.resolve(__dirname, '..', '..', 'agents', 'wa-community');
+const CMD_FILE = process.env.WA_CMD_FILE || path.join(AGENT_DIR, 'data', 'wa_commands.jsonl');
+const RESULT_FILE = process.env.WA_RESULT_FILE || path.join(AGENT_DIR, 'data', 'wa_results.jsonl');
+const SENT_MARKER = path.join(AGENT_DIR, 'data', 'wa_commands.cursor');
+const DAYCAP_FILE = path.join(AGENT_DIR, 'data', 'wa_daycap.json');
+const SEND_GAP_MS = parseInt(process.env.WA_SEND_GAP_MS || '8000', 10);
+const MAX_PER_DAY = parseInt(process.env.WA_MAX_SENDS_PER_DAY || '400', 10);
+
+const log = (...a) => console.log(new Date().toISOString(), '[wa-commands]', ...a);
+
+function readCursor() {
+  try { return parseInt(fs.readFileSync(SENT_MARKER, 'utf8').trim(), 10) || 0; }
+  catch { return 0; }
+}
+function writeCursor(n) { try { fs.writeFileSync(SENT_MARKER, String(n)); } catch {} }
+
+function dayKey() { return new Date().toISOString().slice(0, 10); }
+function readDayCap() {
+  try {
+    const o = JSON.parse(fs.readFileSync(DAYCAP_FILE, 'utf8'));
+    if (o.day === dayKey()) return o;
+  } catch {}
+  return { day: dayKey(), count: 0 };
+}
+function bumpDayCap(cap) {
+  cap.count += 1;
+  try { fs.writeFileSync(DAYCAP_FILE, JSON.stringify(cap)); } catch {}
+}
+
+function appendResult(obj) {
+  try {
+    fs.mkdirSync(path.dirname(RESULT_FILE), { recursive: true });
+    fs.appendFileSync(RESULT_FILE, JSON.stringify(obj) + '\n');
+  } catch (e) { log('result write failed:', e.message); }
+}
+
+function jidForNumber(num) {
+  const digits = String(num).replace(/\D/g, '');
+  return `${digits}@s.whatsapp.net`;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Try to add a number to the Community group. WhatsApp returns a per-participant
+ * status: 200 = added; 403/408 = privacy/invite-only (not added, invite needed);
+ * 409 = already a participant. We treat 200 and 409 as "in the Community".
+ */
+async function doAdd(sock, number, groupJid) {
+  const jid = jidForNumber(number);
+  const [onWa] = await sock.onWhatsApp(jid).catch(() => [null]);
+  if (!onWa || !onWa.exists) {
+    return { ok: false, op: 'add', code: 404, detail: 'not a WhatsApp user' };
+  }
+  const resp = await sock.groupParticipantsUpdate(groupJid, [jid], 'add');
+  const entry = Array.isArray(resp) ? resp[0] : null;
+  const code = entry ? parseInt(entry.status, 10) : 0;
+  if (code === 200 || code === 409) return { ok: true, op: 'add', code, detail: 'in community' };
+  // 403/408/other => could not add directly; caller falls back to invite link
+  return { ok: false, op: 'add', code, detail: `add refused (status ${code})` };
+}
+
+/**
+ * Dump every group this account participates in, with JID, subject, your admin
+ * status, and Community linkage. Used to discover the add_group_jid. Writes the
+ * table to RESULT_FILE (as one result line) AND to the service log.
+ */
+async function doListGroups(sock) {
+  const groups = await sock.groupFetchAllParticipating();
+  const me = (sock.user && sock.user.id ? sock.user.id : '').split(':')[0].split('@')[0];
+  const rows = Object.values(groups).map((g) => {
+    const participants = g.participants || [];
+    const meP = participants.find((p) => (p.id || '').split('@')[0].split(':')[0] === me);
+    const admin = meP ? (meP.admin || 'member') : 'unknown';
+    return {
+      jid: g.id,
+      subject: g.subject,
+      your_role: admin,              // 'superadmin' | 'admin' | 'member' | 'unknown'
+      size: participants.length,
+      is_community_announce: !!g.isCommunityAnnounce,
+      linked_parent: g.linkedParent || null,   // present on sub-groups of a Community
+    };
+  });
+  rows.sort((a, b) => (a.subject || '').localeCompare(b.subject || ''));
+  log('GROUPS (' + rows.length + '):');
+  for (const r of rows) {
+    log(`  ${r.your_role.padEnd(10)} ${String(r.size).padStart(4)}  ${r.jid}  ${r.subject}` +
+        (r.is_community_announce ? '  [community-announce]' : '') +
+        (r.linked_parent ? `  [in community ${r.linked_parent}]` : ''));
+  }
+  return { ok: true, op: 'list', detail: `${rows.length} groups`, groups: rows };
+}
+
+async function doSend(sock, number, text) {
+  const jid = jidForNumber(number);
+  const [onWa] = await sock.onWhatsApp(jid).catch(() => [null]);
+  if (!onWa || !onWa.exists) {
+    return { ok: false, op: 'send', code: 404, detail: 'not a WhatsApp user' };
+  }
+  await sock.sendMessage(jid, { text });
+  return { ok: true, op: 'send', detail: 'sent' };
+}
+
+/**
+ * Attach the drainer. Call once from wa-capture's start() after the socket opens.
+ * Polls the command file every 5s and processes new lines sequentially (so the
+ * inter-send gap and day cap actually throttle outbound traffic).
+ */
+export function attachCommandDrainer(getSock) {
+  let busy = false;
+  fs.mkdirSync(path.dirname(CMD_FILE), { recursive: true });
+  if (!fs.existsSync(CMD_FILE)) fs.writeFileSync(CMD_FILE, '');
+  log('command drainer attached. cmd:', CMD_FILE);
+
+  setInterval(async () => {
+    if (busy) return;
+    const sock = getSock();
+    if (!sock) return;
+    busy = true;
+    try {
+      const lines = fs.readFileSync(CMD_FILE, 'utf8').split('\n').filter((l) => l.trim());
+      let cursor = readCursor();
+      for (let i = cursor; i < lines.length; i++) {
+        let cmd;
+        try { cmd = JSON.parse(lines[i]); } catch { writeCursor(i + 1); continue; }
+
+        const cap = readDayCap();
+        const isSend = cmd.op === 'add' || cmd.op === 'send';
+        if (isSend && cap.count >= MAX_PER_DAY) {
+          appendResult({ id: cmd.id, ok: false, op: cmd.op, code: 429,
+            detail: `daily send cap ${MAX_PER_DAY} reached` });
+          writeCursor(i + 1);
+          continue;
+        }
+
+        let result;
+        try {
+          if (cmd.op === 'add') result = await doAdd(sock, cmd.number, cmd.group_jid);
+          else if (cmd.op === 'send') result = await doSend(sock, cmd.number, cmd.text);
+          else if (cmd.op === 'list') result = await doListGroups(sock);
+          else result = { ok: false, op: cmd.op, detail: 'unknown op' };
+        } catch (e) {
+          result = { ok: false, op: cmd.op, detail: e.message };
+        }
+        result.id = cmd.id;
+        appendResult(result);
+        if (isSend) bumpDayCap(cap);
+        log(cmd.op, cmd.number || '', '->', result.ok ? 'OK' : `FAIL(${result.detail})`);
+        writeCursor(i + 1);
+        if (isSend) await sleep(SEND_GAP_MS);     // throttle only real sends
+      }
+    } catch (e) {
+      log('drain error:', e.message);
+    } finally {
+      busy = false;
+    }
+  }, 5000);
+}

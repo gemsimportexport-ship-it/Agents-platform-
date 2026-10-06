@@ -24,6 +24,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
+import { attachCommandDrainer } from './wa-commands.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');                 // platform root
@@ -51,6 +52,11 @@ const log = (...a) => console.log(new Date().toISOString(), '[wa-capture]', ...a
 
 let targetJid = null;
 let pipelineTimer = null;
+
+// --- wa-community command drainer: shares THIS socket/session (never a 2nd client).
+// currentSock is updated on every (re)connect; the drainer reads it via getSock().
+let currentSock = null;
+let drainerAttached = false;
 
 function schedulePipeline() {
   if (pipelineTimer) clearTimeout(pipelineTimer);
@@ -133,6 +139,11 @@ async function start() {
     if (qr) { log('Scan this QR in WhatsApp -> Linked Devices:'); qrcode.generate(qr, { small: true }); }
     if (connection === 'open') {
       log('connected. resolving group', JSON.stringify(GROUP_NAME));
+      currentSock = sock;
+      if (!drainerAttached) {
+        attachCommandDrainer(() => currentSock);   // wa-community add/send commands
+        drainerAttached = true;
+      }
       try {
         const groups = await sock.groupFetchAllParticipating();
         const match = Object.values(groups).find((g) => g.subject === GROUP_NAME);
@@ -142,6 +153,7 @@ async function start() {
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
+      currentSock = null;   // pause the command drainer until a fresh socket opens
       const loggedOut = code === DisconnectReason.loggedOut;
       log('connection closed', code, loggedOut ? '(logged out — delete auth/ and re-scan)' : '(reconnecting)');
       try { sock.ev.removeAllListeners(); sock.end?.(); } catch {}

@@ -1,0 +1,55 @@
+{
+  "_comment": "WhatsApp Community Auto-Add agent. All tunables here; secrets reused from zoho-cp-sync creds + platform .env. Reuses the Baileys WA session (wa-capture) and the Telegram router (:4100).",
+
+  "zoho": {
+    "_comment": "Reuse the proven CP Auto Update agent's Zoho OAuth app. Path can be overridden by env ZOHO_CREDENTIALS. The agent falls back to platform .env (ZOHO_* vars) if the file is missing.",
+    "credentials_path": "/Users/vishalahuja/.kiro/crew/workspace/zoho-cp-sync/config/zoho_credentials.json",
+    "invoice_page_size": 200,
+    "http_timeout_secs": 90,
+    "http_retries": 4,
+    "http_backoff_secs": 5,
+    "lookback_days_first_run": 1
+  },
+
+  "community": {
+    "_comment": "The WhatsApp Community invite link (public join link, https://chat.whatsapp.com/XXXX). add_group_jid is the group inside the Community that new members are added to (the Community's announcement/general group JID, ...@g.us). Leave add_group_jid empty to SKIP auto-add and always send the invite link (safer; many numbers refuse silent add).",
+    "invite_link": "https://chat.whatsapp.com/CS0yUuxL6CbG3SL27b7G9A",
+    "add_group_jid": "",
+    "attempt_auto_add": true
+  },
+
+  "whatsapp": {
+    "_comment": "Bridge files shared with the Baileys wa-capture service. The Python agent WRITES commands here; the Node drainer in wa-capture executes them and writes results back. This avoids a SECOND WhatsApp client on the same session (which corrupts it).",
+    "commands_file": "data/wa_commands.jsonl",
+    "results_file": "data/wa_results.jsonl",
+    "country_code": "91",
+    "result_wait_secs": 120,
+    "send_gap_secs": 8,
+    "max_sends_per_run": 150,
+    "max_sends_per_day": 400
+  },
+
+  "reminders": {
+    "_comment": "One reminder per day, up to max_reminders. After the last reminder with no join, flag Manual Follow-up Required and alert Telegram. min_hours_between enforces the 24h spacing even if the run time drifts.",
+    "max_reminders": 7,
+    "min_hours_between": 20
+  },
+
+  "messages": {
+    "invite": "Hello {name},\nThank you for shopping with us.\n\nTo receive:\n- Latest product launches\n- Price updates\n- Stock availability\n- Exclusive dealer offers\n- Important business announcements\n\nPlease join our official WhatsApp Community using the link below:\n{link}\n\nThank you.",
+    "reminder": "Hello {name},\nReminder {n}: You haven't joined our official WhatsApp Community yet.\n\nJoin to get price updates, stock availability and exclusive dealer offers:\n{link}\n\nThank you."
+  },
+
+  "notifications": {
+    "channel": "telegram",
+    "router_url": "http://127.0.0.1:4100",
+    "group": "cp-auto-update",
+    "_comment_group": "Router resolves 'cp-auto-update' to the GNG AUTOMATION Telegram group (same mapping the CP Auto Update agent uses). Change only if the router mapping changes."
+  },
+
+  "run": {
+    "_comment": "mode: dry-run (no WA sends, no DB status changes to 'joined'/'sent' from live actions -- plans and reports only) | live. emergency_stop halts all WA sends/adds immediately but keeps fetching + reporting.",
+    "mode": "dry-run",
+    "emergency_stop": false
+  }
+}
