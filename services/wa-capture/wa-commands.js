@@ -68,6 +68,39 @@ function jidForNumber(num) {
   return `${digits}@s.whatsapp.net`;
 }
 
+/**
+ * Query ONE group's live metadata (more authoritative than the bulk list for
+ * Community announce groups) and report whether THIS account is an admin, plus
+ * the parent Community's admin list. Used to verify auto-add will work.
+ */
+async function doCheckAdmin(sock, groupJid) {
+  const me = (sock.user && sock.user.id ? sock.user.id : '').split(':')[0].split('@')[0];
+  const out = { group_jid: groupJid };
+  try {
+    const md = await sock.groupMetadata(groupJid);
+    const parts = md.participants || [];
+    const meP = parts.find((p) => (p.id || '').split('@')[0].split(':')[0] === me);
+    out.subject = md.subject;
+    out.your_role = meP ? (meP.admin || 'member') : 'not a participant';
+    out.size = parts.length;
+    out.linked_parent = md.linkedParent || null;
+    out.admins = parts.filter((p) => p.admin).map((p) => ({ id: p.id, admin: p.admin }));
+    // also check the PARENT community group (adding members is a community-admin right)
+    if (md.linkedParent) {
+      try {
+        const pmd = await sock.groupMetadata(md.linkedParent);
+        const pMe = (pmd.participants || []).find((p) => (p.id || '').split('@')[0].split(':')[0] === me);
+        out.parent_subject = pmd.subject;
+        out.parent_your_role = pMe ? (pMe.admin || 'member') : 'not a participant';
+      } catch (e) { out.parent_error = e.message; }
+    }
+    out.me = me;
+    return { ok: true, op: 'check-admin', detail: `role=${out.your_role}`, ...out };
+  } catch (e) {
+    return { ok: false, op: 'check-admin', detail: e.message, ...out };
+  }
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -167,6 +200,7 @@ export function attachCommandDrainer(getSock) {
           if (cmd.op === 'add') result = await doAdd(sock, cmd.number, cmd.group_jid);
           else if (cmd.op === 'send') result = await doSend(sock, cmd.number, cmd.text);
           else if (cmd.op === 'list') result = await doListGroups(sock);
+          else if (cmd.op === 'check-admin') result = await doCheckAdmin(sock, cmd.group_jid);
           else result = { ok: false, op: cmd.op, detail: 'unknown op' };
         } catch (e) {
           result = { ok: false, op: cmd.op, detail: e.message };
