@@ -14,7 +14,7 @@
   "community": {
     "_comment": "The WhatsApp Community invite link (public join link, https://chat.whatsapp.com/XXXX). add_group_jid is the group inside the Community that new members are added to (the Community's announcement/general group JID, ...@g.us). Leave add_group_jid empty to SKIP auto-add and always send the invite link (safer; many numbers refuse silent add).",
     "invite_link": "https://chat.whatsapp.com/CS0yUuxL6CbG3SL27b7G9A",
-    "add_group_jid": "",
+    "add_group_jid": "120363153911353574@g.us",
     "attempt_auto_add": true
   },
 
