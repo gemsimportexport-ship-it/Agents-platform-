@@ -120,16 +120,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 async function doAdd(sock, number, groupJid) {
   const jid = jidForNumber(number);
-  const [onWa] = await sock.onWhatsApp(jid).catch(() => [null]);
-  if (!onWa || !onWa.exists) {
-    return { ok: false, op: 'add', code: 404, detail: 'not a WhatsApp user' };
+  // NOTE: do NOT gate on onWhatsApp() — it returns exists:false for valid numbers
+  // on this session, which falsely blocked real adds. Attempt the add and trust
+  // WhatsApp's actual per-participant status code, which is authoritative.
+  let resp;
+  try {
+    resp = await sock.groupParticipantsUpdate(groupJid, [jid], 'add');
+  } catch (e) {
+    return { ok: false, op: 'add', code: 0, detail: `add error: ${e.message}` };
   }
-  const resp = await sock.groupParticipantsUpdate(groupJid, [jid], 'add');
   const entry = Array.isArray(resp) ? resp[0] : null;
   const code = entry ? parseInt(entry.status, 10) : 0;
+  // 200 = added; 409 = already in; both mean "in the community"
   if (code === 200 || code === 409) return { ok: true, op: 'add', code, detail: 'in community' };
-  // 403/408/other => could not add directly; caller falls back to invite link
-  return { ok: false, op: 'add', code, detail: `add refused (status ${code})` };
+  // 401/403 = privacy blocks silent add (invite needed); 408 = invite sent;
+  // 404 = not on WhatsApp; others => fall back to invite link.
+  const map = { 401: 'privacy: invite needed', 403: 'privacy: invite needed',
+    408: 'invite sent, awaiting accept', 404: 'not a WhatsApp user' };
+  return { ok: false, op: 'add', code, detail: map[code] || `add refused (status ${code})` };
 }
 
 /**
@@ -165,12 +173,14 @@ async function doListGroups(sock) {
 
 async function doSend(sock, number, text) {
   const jid = jidForNumber(number);
-  const [onWa] = await sock.onWhatsApp(jid).catch(() => [null]);
-  if (!onWa || !onWa.exists) {
-    return { ok: false, op: 'send', code: 404, detail: 'not a WhatsApp user' };
+  // No onWhatsApp() gate — unreliable on this session (false negatives). Send and
+  // trust the result; a genuinely invalid number throws and is reported below.
+  try {
+    await sock.sendMessage(jid, { text });
+    return { ok: true, op: 'send', detail: 'sent' };
+  } catch (e) {
+    return { ok: false, op: 'send', code: 0, detail: `send error: ${e.message}` };
   }
-  await sock.sendMessage(jid, { text });
-  return { ok: true, op: 'send', detail: 'sent' };
 }
 
 /**
