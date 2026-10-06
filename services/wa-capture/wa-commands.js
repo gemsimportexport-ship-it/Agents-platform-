@@ -74,12 +74,21 @@ function jidForNumber(num) {
  * the parent Community's admin list. Used to verify auto-add will work.
  */
 async function doCheckAdmin(sock, groupJid) {
-  const me = (sock.user && sock.user.id ? sock.user.id : '').split(':')[0].split('@')[0];
+  // The bot is addressed by TWO identities: its phone JID and its LID (hidden id
+  // used in Communities). Match on both — Community admins appear as @lid.
+  const uid = (sock.user && sock.user.id) ? sock.user.id : '';
+  const ulid = (sock.user && sock.user.lid) ? sock.user.lid : '';
+  const mePhone = uid.split(':')[0].split('@')[0];
+  const meLid = ulid.split(':')[0].split('@')[0];
+  const isMe = (pid) => {
+    const bare = (pid || '').split('@')[0].split(':')[0];
+    return (mePhone && bare === mePhone) || (meLid && bare === meLid);
+  };
   const out = { group_jid: groupJid };
   try {
     const md = await sock.groupMetadata(groupJid);
     const parts = md.participants || [];
-    const meP = parts.find((p) => (p.id || '').split('@')[0].split(':')[0] === me);
+    const meP = parts.find((p) => isMe(p.id));
     out.subject = md.subject;
     out.your_role = meP ? (meP.admin || 'member') : 'not a participant';
     out.size = parts.length;
@@ -89,12 +98,13 @@ async function doCheckAdmin(sock, groupJid) {
     if (md.linkedParent) {
       try {
         const pmd = await sock.groupMetadata(md.linkedParent);
-        const pMe = (pmd.participants || []).find((p) => (p.id || '').split('@')[0].split(':')[0] === me);
+        const pMe = (pmd.participants || []).find((p) => isMe(p.id));
         out.parent_subject = pmd.subject;
         out.parent_your_role = pMe ? (pMe.admin || 'member') : 'not a participant';
       } catch (e) { out.parent_error = e.message; }
     }
-    out.me = me;
+    out.me_phone = mePhone;
+    out.me_lid = meLid || '(none exposed)';
     return { ok: true, op: 'check-admin', detail: `role=${out.your_role}`, ...out };
   } catch (e) {
     return { ok: false, op: 'check-admin', detail: e.message, ...out };
