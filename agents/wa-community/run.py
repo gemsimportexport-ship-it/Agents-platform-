@@ -339,7 +339,16 @@ def _persist_report(report, run_id):
 
 
 def main():
-    mode = "live" if "--live" in sys.argv else "dry-run"
+    # Mode resolution order:
+    #   1. explicit CLI flag --live / --dry-run (wins; used for manual runs)
+    #   2. config.json run.mode (what the platform scheduler honors, since
+    #      run_agent.py calls main() with NO argv)
+    if "--live" in sys.argv:
+        mode = "live"
+    elif "--dry-run" in sys.argv:
+        mode = "dry-run"
+    else:
+        mode = _cfg()["run"].get("mode", "dry-run")
     out = run(mode)
     if "--report-only" in sys.argv:
         print(out.get("report", ""))
