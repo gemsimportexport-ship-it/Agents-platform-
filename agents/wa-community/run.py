@@ -98,6 +98,14 @@ def build_report(stats, mode):
         f"Manual Follow-up Required:\n{stats['manual']}",
         "",
         f"No WhatsApp Number:\n{stats['no_number']}",
+    ]
+    nn = stats.get("no_number_list") or []
+    if nn:
+        lines.append("")
+        lines.append("Customers missing a WhatsApp number (chase manually):")
+        for item in nn:
+            lines.append(f"- {item}")
+    lines += [
         "",
         f"Errors:\n{stats['errors']}",
         "",
@@ -134,7 +142,8 @@ def run(mode):
     )
 
     stats = {"invoices": 0, "unique_customers": 0, "already_in": 0, "added": 0,
-             "invites": 0, "reminders": {}, "manual": 0, "no_number": 0, "errors": 0}
+             "invites": 0, "reminders": {}, "manual": 0, "no_number": 0,
+             "no_number_list": [], "errors": 0}
     sends_this_run = 0
     max_sends = cfg["whatsapp"].get("max_sends_per_run", 150)
 
@@ -202,6 +211,7 @@ def run(mode):
 
             if not number:
                 stats["no_number"] += 1
+                stats["no_number_list"].append(f"{name} (Zoho id {cid})")
                 cdb.set_status(conn, cid, row["community_status"],
                                notes="no WhatsApp number")
                 continue
