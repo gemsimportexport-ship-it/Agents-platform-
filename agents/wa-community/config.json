@@ -49,7 +49,7 @@
 
   "run": {
     "_comment": "mode: dry-run (no WA sends, no DB status changes to 'joined'/'sent' from live actions -- plans and reports only) | live. emergency_stop halts all WA sends/adds immediately but keeps fetching + reporting.",
-    "mode": "dry-run",
+    "mode": "live",
     "emergency_stop": false
   }
 }
