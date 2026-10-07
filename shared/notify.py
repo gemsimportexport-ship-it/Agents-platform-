@@ -1,6 +1,12 @@
-"""shared.notify — send notifications via the existing Telegram router.
+"""shared.notify — send notifications via the Telegram router, with a
+direct-Telegram fallback.
 
-Reuses the antigravity-platform router (or direct Telegram if configured).
+Delivery order:
+  1. Try the platform router (ROUTER_URL/send, default http://127.0.0.1:4100).
+  2. If the router is unreachable, send DIRECTLY to the Telegram Bot API using
+     TELEGRAM_TOKEN + a chat id (TELEGRAM_CHAT_ID in .env, or a group->id map in
+     config under notifications.telegram_chat_ids).
+
 Stdlib only, non-fatal: a delivery failure never crashes an agent.
 """
 import json
@@ -12,20 +18,62 @@ from . import config, log
 _log = log.get_logger("notify")
 
 
-def send(text, group=None):
+def _router_send(text, group):
     router = config.env("ROUTER_URL", config.get("notifications", "router_url",
                                                   default="http://127.0.0.1:4100"))
-    group = group or config.get("notifications", "group", default="cp-auto-update")
     payload = json.dumps({"group": group, "message": text}).encode()
+    req = urllib.request.Request(router.rstrip("/") + "/send", data=payload,
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        _log.info("notify delivered via router: %s", resp.status)
+        return True
+
+
+def _resolve_chat_id(group):
+    """Find a Telegram chat id for this group.
+
+    Order: a per-group map in config (notifications.telegram_chat_ids.<group>),
+    then the single TELEGRAM_CHAT_ID env var as the default destination.
+    """
+    mapped = config.get("notifications", "telegram_chat_ids", group, default=None)
+    if mapped:
+        return str(mapped)
+    return config.env("TELEGRAM_CHAT_ID", default=None)
+
+
+def _telegram_direct(text, group):
+    token = config.env("TELEGRAM_TOKEN", default=None)
+    chat_id = _resolve_chat_id(group)
+    if not token or not chat_id:
+        _log.warning("direct Telegram unavailable (token=%s chat_id=%s); message NOT sent",
+                     bool(token), bool(chat_id))
+        return False
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = json.dumps({"chat_id": chat_id, "text": text,
+                          "disable_web_page_preview": True}).encode()
+    req = urllib.request.Request(url, data=payload,
+                                 headers={"Content-Type": "application/json"}, method="POST")
     try:
-        req = urllib.request.Request(router.rstrip("/") + "/send", data=payload,
-                                     headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req, timeout=60) as resp:
-            _log.info("notify delivered: %s", resp.status)
+            _log.info("notify delivered via direct Telegram: %s", resp.status)
             return True
-    except urllib.error.URLError as e:
-        _log.warning("router unreachable (%s); message NOT sent", e)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")[:300]
+        _log.warning("direct Telegram HTTP %s: %s", e.code, body)
         return False
     except Exception as e:
-        _log.warning("notify skipped (non-fatal): %s", e)
+        _log.warning("direct Telegram failed (non-fatal): %s", e)
         return False
+
+
+def send(text, group=None):
+    group = group or config.get("notifications", "group", default="cp-auto-update")
+    # 1. router first (preserves existing behavior when it's running)
+    try:
+        return _router_send(text, group)
+    except urllib.error.URLError as e:
+        _log.warning("router unreachable (%s); trying direct Telegram", e)
+    except Exception as e:
+        _log.warning("router send error (%s); trying direct Telegram", e)
+    # 2. direct Telegram fallback
+    return _telegram_direct(text, group)

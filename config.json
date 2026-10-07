@@ -2,7 +2,11 @@
   "_comment": "Non-secret platform tunables. Secrets live in .env (not git).",
   "notifications": {
     "router_url": "http://127.0.0.1:4100",
-    "group": "cp-auto-update"
+    "group": "cp-auto-update",
+    "telegram_chat_ids": {
+      "_comment": "Direct-Telegram fallback destinations when the :4100 router is down: group name -> chat id. cp-auto-update -> GNG BROADCAST group.",
+      "cp-auto-update": "-5290472383"
+    }
   },
   "watchdog": {
     "free_ram_floor_mb": 2048,
