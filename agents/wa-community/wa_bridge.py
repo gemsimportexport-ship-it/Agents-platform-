@@ -55,7 +55,8 @@ class WaBridge:
             except FileNotFoundError:
                 pass
             time.sleep(2)
-        return {"id": cmd_id, "ok": False, "detail": "timeout waiting for Baileys result"}
+        return {"id": cmd_id, "ok": False, "timeout": True,
+                "detail": "timeout waiting for Baileys result"}
 
     def add_to_community(self, number, group_jid):
         cmd = {"id": uuid.uuid4().hex, "op": "add", "number": number, "group_jid": group_jid}

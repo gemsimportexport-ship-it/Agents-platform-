@@ -228,6 +228,13 @@ def run(mode):
                     if live and sends_this_run < max_sends:
                         res = bridge.add_to_community(number, add_group)
                         sends_this_run += 1
+                        # A Baileys timeout is UNKNOWN, not a refusal: the add may
+                        # have landed. Leave the customer 'pending' (no invite, no
+                        # error) so the next run re-attempts and gets a clean 200/409.
+                        if res.get("timeout"):
+                            log.warning("auto-add TIMEOUT for %s (%s) — left pending, will retry next run",
+                                        name, number)
+                            continue
                         added = bool(res.get("ok"))
                         if not added:
                             log.info("auto-add refused for %s (%s): %s",
@@ -245,6 +252,11 @@ def run(mode):
                     if live and sends_this_run < max_sends:
                         res = bridge.send_text(number, msg)
                         sends_this_run += 1
+                        if res.get("timeout"):
+                            # Unknown — leave pending, retry next run, don't count error.
+                            log.warning("invite TIMEOUT for %s (%s) — left pending, will retry next run",
+                                        name, number)
+                            continue
                         if res.get("ok"):
                             stats["invites"] += 1
                             cdb.set_status(conn, cid, "invited",
@@ -280,6 +292,11 @@ def run(mode):
             if live and sends_this_run < max_sends:
                 res = bridge.send_text(row["mobile"], msg)
                 sends_this_run += 1
+                if res.get("timeout"):
+                    # Unknown — don't advance reminder_count, retry next run.
+                    log.warning("reminder %d TIMEOUT for %s — will retry next run",
+                                next_n, row["mobile"])
+                    continue
                 if res.get("ok"):
                     cdb.set_status(conn, row["customer_id"], "invited",
                                    reminder_count=next_n, last_reminder_date=_now_iso())

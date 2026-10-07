@@ -23,7 +23,7 @@
     "commands_file": "data/wa_commands.jsonl",
     "results_file": "data/wa_results.jsonl",
     "country_code": "91",
-    "result_wait_secs": 120,
+    "result_wait_secs": 180,
     "send_gap_secs": 8,
     "max_sends_per_run": 150,
     "max_sends_per_day": 400
