@@ -136,7 +136,14 @@ async function start() {
 
   sock.ev.on('connection.update', async (u) => {
     const { connection, lastDisconnect, qr } = u;
-    if (qr) { log('Scan this QR in WhatsApp -> Linked Devices:'); qrcode.generate(qr, { small: true }); }
+    if (qr) {
+      log('Scan this QR in WhatsApp -> Linked Devices:');
+      qrcode.generate(qr, { small: true });
+      // Also emit the raw QR string + write it to a file, so a clean scannable
+      // PNG can be generated when the terminal mangles the ASCII blocks.
+      log('QR: ' + qr);
+      try { fs.writeFileSync('C:/agents/wa-qr.txt', qr); } catch (e) {}
+    }
     if (connection === 'open') {
       log('connected. resolving group', JSON.stringify(GROUP_NAME));
       currentSock = sock;
