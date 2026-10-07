@@ -243,9 +243,15 @@ def run(mode):
                         log.info("[dry-run] would attempt auto-add %s (%s)", name, number)
 
                 if added:
-                    stats["added"] += 1
-                    cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
-                                   notes="auto-added")
+                    # 409 = already a member (not a new add); 200 = newly added.
+                    if res.get("code") == 409:
+                        stats["already_in"] += 1
+                        cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                                       notes="already in community")
+                    else:
+                        stats["added"] += 1
+                        cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                                       notes="auto-added")
                 else:
                     # Scenario 2: send personal invite link
                     msg = cfg["messages"]["invite"].format(name=name, link=link)
