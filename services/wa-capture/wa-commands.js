@@ -113,6 +113,17 @@ async function doCheckAdmin(sock, groupJid) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Race a promise against a hard timeout so a hung WhatsApp call (e.g. an add
+// that WhatsApp never answers for a particular number) can never block the
+// drainer indefinitely — it rejects with a TIMEOUT marker instead.
+function withTimeout(promise, ms, label) {
+  let t;
+  const timeout = new Promise((_, reject) => {
+    t = setTimeout(() => reject(new Error(`TIMEOUT after ${ms}ms: ${label}`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
+
 /**
  * Try to add a number to the Community group. WhatsApp returns a per-participant
  * status: 200 = added; 403/408 = privacy/invite-only (not added, invite needed);
@@ -125,7 +136,9 @@ async function doAdd(sock, number, groupJid) {
   // WhatsApp's actual per-participant status code, which is authoritative.
   let resp;
   try {
-    resp = await sock.groupParticipantsUpdate(groupJid, [jid], 'add');
+    resp = await withTimeout(
+      sock.groupParticipantsUpdate(groupJid, [jid], 'add'),
+      30000, `add ${number}`);
   } catch (e) {
     return { ok: false, op: 'add', code: 0, detail: `add error: ${e.message}` };
   }
@@ -176,7 +189,7 @@ async function doSend(sock, number, text) {
   // No onWhatsApp() gate — unreliable on this session (false negatives). Send and
   // trust the result; a genuinely invalid number throws and is reported below.
   try {
-    await sock.sendMessage(jid, { text });
+    await withTimeout(sock.sendMessage(jid, { text }), 30000, `send ${number}`);
     return { ok: true, op: 'send', detail: 'sent' };
   } catch (e) {
     return { ok: false, op: 'send', code: 0, detail: `send error: ${e.message}` };
