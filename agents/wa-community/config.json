@@ -14,8 +14,9 @@
   "community": {
     "_comment": "The WhatsApp Community invite link (public join link, https://chat.whatsapp.com/XXXX). add_group_jid is the group inside the Community that new members are added to (the Community's announcement/general group JID, ...@g.us). Leave add_group_jid empty to SKIP auto-add and always send the invite link (safer; many numbers refuse silent add).",
     "invite_link": "https://chat.whatsapp.com/CS0yUuxL6CbG3SL27b7G9A",
-    "add_group_jid": "120363153911353574@g.us",
-    "attempt_auto_add": true
+    "add_group_jid": "",
+    "attempt_auto_add": false,
+    "_add_group_jid_disabled": "120363153911353574@g.us (saved; restore here + set attempt_auto_add=true to re-enable silent auto-add. Kept OFF after WhatsApp flagged the account twice on bulk adds 2026-10-07/08.)"
   },
 
   "whatsapp": {
@@ -24,9 +25,9 @@
     "results_file": "data/wa_results.jsonl",
     "country_code": "91",
     "result_wait_secs": 180,
-    "send_gap_secs": 8,
-    "max_sends_per_run": 150,
-    "max_sends_per_day": 400
+    "send_gap_secs": 20,
+    "max_sends_per_run": 25,
+    "max_sends_per_day": 50
   },
 
   "reminders": {
