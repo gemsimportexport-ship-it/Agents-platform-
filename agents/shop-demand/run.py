@@ -44,7 +44,7 @@ log = shared_log.get_logger("shop-demand")
 
 
 def _cfg():
-    with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
+    with open(os.path.join(HERE, "config.json"), encoding="utf-8-sig") as f:
         return json.load(f)
 
 
