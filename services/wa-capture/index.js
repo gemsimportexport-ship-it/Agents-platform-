@@ -57,6 +57,13 @@ let pipelineTimer = null;
 // currentSock is updated on every (re)connect; the drainer reads it via getSock().
 let currentSock = null;
 let drainerAttached = false;
+// socketReady gates the command drainer: commands are only executed once the
+// connection has fully SETTLED (initial group fetch/sync complete). During the
+// window right after connection==='open', Baileys is still syncing and a
+// groupParticipantsUpdate/sendMessage can hang WITHOUT the per-call timeout
+// firing (the sync await stalls the single-threaded event loop). Draining only
+// when ready avoids that hang entirely. Exposed to the drainer via getReady().
+let socketReady = false;
 
 function schedulePipeline() {
   if (pipelineTimer) clearTimeout(pipelineTimer);
@@ -147,8 +154,9 @@ async function start() {
     if (connection === 'open') {
       log('connected. resolving group', JSON.stringify(GROUP_NAME));
       currentSock = sock;
+      socketReady = false;   // not ready until the initial group fetch below finishes
       if (!drainerAttached) {
-        attachCommandDrainer(() => currentSock);   // wa-community add/send commands
+        attachCommandDrainer(() => currentSock, () => socketReady);   // wa-community add/send
         drainerAttached = true;
       }
       try {
@@ -157,10 +165,15 @@ async function start() {
         if (match) { targetJid = match.id; log('watching group jid', targetJid); startOutbox(sock); }
         else log('GROUP NOT FOUND — check WA_GROUP_NAME. Watching none.');
       } catch (e) { log('group resolve failed:', e.message); }
+      // Settle window: give Baileys a few seconds after the group fetch to finish
+      // its post-connect app-state sync before we let outbound add/send run. This
+      // is the window where sends otherwise hang. Only now mark the socket ready.
+      setTimeout(() => { if (currentSock === sock) { socketReady = true; log('socket ready for commands'); } }, 5000);
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       currentSock = null;   // pause the command drainer until a fresh socket opens
+      socketReady = false;  // and never run commands against a dead/closing socket
       const loggedOut = code === DisconnectReason.loggedOut;
       log('connection closed', code, loggedOut ? '(logged out — delete auth/ and re-scan)' : '(reconnecting)');
       try { sock.ev.removeAllListeners(); sock.end?.(); } catch {}

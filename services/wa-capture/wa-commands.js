@@ -201,7 +201,7 @@ async function doSend(sock, number, text) {
  * Polls the command file every 5s and processes new lines sequentially (so the
  * inter-send gap and day cap actually throttle outbound traffic).
  */
-export function attachCommandDrainer(getSock) {
+export function attachCommandDrainer(getSock, getReady) {
   let busy = false;
   fs.mkdirSync(path.dirname(CMD_FILE), { recursive: true });
   if (!fs.existsSync(CMD_FILE)) fs.writeFileSync(CMD_FILE, '');
@@ -211,6 +211,10 @@ export function attachCommandDrainer(getSock) {
     if (busy) return;
     const sock = getSock();
     if (!sock) return;
+    // Wait until the connection has fully settled before executing commands.
+    // We do NOT advance the cursor here — the command stays queued and is picked
+    // up on the next tick once ready, so nothing is silently lost.
+    if (getReady && !getReady()) return;
     busy = true;
     try {
       const lines = fs.readFileSync(CMD_FILE, 'utf8').split('\n').filter((l) => l.trim());
