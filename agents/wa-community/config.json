@@ -43,7 +43,7 @@
 
   "notifications": {
     "channel": "telegram",
-    "router_url": "http://127.0.0.1:4100",
+    "router_url": null,
     "group": "cp-auto-update",
     "_comment_group": "Router resolves 'cp-auto-update' to a Telegram group. If the router (:4100) is down, shared.notify falls back to DIRECT Telegram using TELEGRAM_TOKEN + the chat id mapped in the PLATFORM-ROOT config.json (notifications.telegram_chat_ids.cp-auto-update), else TELEGRAM_CHAT_ID env. cp-auto-update currently -> GNG BROADCAST (-5290472383)."
   },

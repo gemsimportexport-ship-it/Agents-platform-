@@ -18,8 +18,8 @@ from . import config, log
 _log = log.get_logger("notify")
 
 
-def _router_send(text, group):
-    router = config.env("ROUTER_URL", config.get("notifications", "router_url",
+def _router_send(text, group, router=None):
+    router = router or config.env("ROUTER_URL", config.get("notifications", "router_url",
                                                   default="http://127.0.0.1:4100"))
     payload = json.dumps({"group": group, "message": text}).encode()
     req = urllib.request.Request(router.rstrip("/") + "/send", data=payload,
@@ -68,12 +68,19 @@ def _telegram_direct(text, group):
 
 def send(text, group=None):
     group = group or config.get("notifications", "group", default="cp-auto-update")
-    # 1. router first (preserves existing behavior when it's running)
-    try:
-        return _router_send(text, group)
-    except urllib.error.URLError as e:
-        _log.warning("router unreachable (%s); trying direct Telegram", e)
-    except Exception as e:
-        _log.warning("router send error (%s); trying direct Telegram", e)
-    # 2. direct Telegram fallback
+    # Direct Telegram is the primary path: the :4100 router is not deployed in
+    # this setup, so trying it first only produced an "unreachable" warning and a
+    # wasted connect timeout on every notification. The router is now OPT-IN: it
+    # is attempted ONLY when ROUTER_URL is explicitly set (env or config). When it
+    # is, a router failure still falls back to direct Telegram.
+    router_url = config.env("ROUTER_URL",
+                            config.get("notifications", "router_url", default=None))
+    if router_url:
+        try:
+            return _router_send(text, group, router_url)
+        except urllib.error.URLError as e:
+            _log.warning("router unreachable (%s); using direct Telegram", e)
+        except Exception as e:
+            _log.warning("router send error (%s); using direct Telegram", e)
+    # Direct Telegram (primary when no router configured; fallback otherwise).
     return _telegram_direct(text, group)

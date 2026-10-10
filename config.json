@@ -1,10 +1,11 @@
 {
   "_comment": "Non-secret platform tunables. Secrets live in .env (not git).",
   "notifications": {
-    "router_url": "http://127.0.0.1:4100",
+    "_comment_router": "router_url is OPT-IN: leave empty/null for direct Telegram (the :4100 router is not deployed). Set a URL here (or env ROUTER_URL) only if you actually run a router.",
+    "router_url": null,
     "group": "cp-auto-update",
     "telegram_chat_ids": {
-      "_comment": "Direct-Telegram fallback destinations when the :4100 router is down: group name -> chat id. cp-auto-update -> GNG BROADCAST group.",
+      "_comment": "Direct-Telegram destinations: group name -> chat id. cp-auto-update -> GNG BROADCAST group.",
       "cp-auto-update": "-5290472383"
     }
   },

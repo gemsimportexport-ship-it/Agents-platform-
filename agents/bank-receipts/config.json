@@ -70,7 +70,7 @@
 
   "notifications": {
     "channel": "telegram",
-    "router_url": "http://127.0.0.1:4100",
+    "router_url": null,
     "group": "cp-auto-update"
   },
 
