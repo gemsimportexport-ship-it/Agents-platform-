@@ -27,8 +27,8 @@ import sys
 from datetime import datetime
 
 # On Windows the console often prints UTF-8 text through a cp1252 codec, which
-# mojibakes the 📦 emoji in the dry-run preview (the WhatsApp SEND is unaffected —
-# it uses the raw string). Force stdout/stderr to UTF-8 so the preview is clean.
+# stdout/stderr to UTF-8 so the dry-run preview is clean (the WhatsApp SEND
+# uses the raw string and is unaffected).
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8")
@@ -212,7 +212,7 @@ def main():
         log.error("Zoho unavailable after all retries: %s", e)
         try:
             notify.send(
-                f"⚠️ SHOP DEMAND agent FAILED: Zoho Books unreachable after retries.\n{e}",
+                f"[ALERT] SHOP DEMAND agent FAILED: Zoho Books unreachable after retries.\n{e}",
                 group=cfg.get("notifications", {}).get("group"),
             )
         except Exception as ne:  # notify is non-fatal
@@ -239,7 +239,7 @@ def main():
             print("\n[no replenishment needed today — no message sent]\n")
             return 0
         text = (f"{cfg['message'].get('header', 'SHOP DEMAND')}\n\n"
-                "No products require replenishment today. ✅")
+                "No products require replenishment today.")
 
     print("\n" + "=" * 60 + "\n" + text + "\n" + "=" * 60 + "\n")
 
@@ -255,7 +255,7 @@ def main():
     if not jid:
         log.error("No target_group_jid resolved. Run: python run.py --discover-group")
         try:
-            notify.send("⚠️ SHOP DEMAND: could not resolve the SHOP DEMAND group JID; "
+            notify.send("[ALERT] SHOP DEMAND: could not resolve the SHOP DEMAND group JID; "
                         "message NOT sent. Run --discover-group and set target_group_jid.",
                         group=cfg.get("notifications", {}).get("group"))
         except Exception:
@@ -269,7 +269,7 @@ def main():
         return 0
     log.error("send failed: %s", res.get("detail"))
     try:
-        notify.send(f"⚠️ SHOP DEMAND: WhatsApp send failed: {res.get('detail')}",
+        notify.send(f"[ALERT] SHOP DEMAND: WhatsApp send failed: {res.get('detail')}",
                     group=cfg.get("notifications", {}).get("group"))
     except Exception:
         pass
