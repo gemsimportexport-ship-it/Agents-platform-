@@ -9,6 +9,7 @@
  *
  * Command: {"id","op":"add","number":"9198...","group_jid":"...@g.us"}
  *          {"id","op":"send","number":"9198...","text":"..."}
+ *          {"id","op":"send-group","group_jid":"...@g.us","text":"..."}
  * Result : {"id","ok":bool,"op","detail","code"?}
  *
  * A per-run day cap + inter-send gap are enforced here (the last-resort choke
@@ -197,6 +198,24 @@ async function doSend(sock, number, text) {
 }
 
 /**
+ * Send a text message to a GROUP by its JID (…@g.us). Used by the shop-demand
+ * agent to post the daily SHOP DEMAND list to its dedicated group. The group_jid
+ * is passed straight to sendMessage (NOT converted via jidForNumber), so this
+ * works for any group the account is a member of.
+ */
+async function doSendGroup(sock, groupJid, text) {
+  if (!groupJid || !/@g\.us$/.test(String(groupJid))) {
+    return { ok: false, op: 'send-group', code: 0, detail: `invalid group_jid: ${groupJid}` };
+  }
+  try {
+    await withTimeout(sock.sendMessage(groupJid, { text }), 30000, `send-group ${groupJid}`);
+    return { ok: true, op: 'send-group', detail: 'sent' };
+  } catch (e) {
+    return { ok: false, op: 'send-group', code: 0, detail: `send-group error: ${e.message}` };
+  }
+}
+
+/**
  * Attach the drainer. Call once from wa-capture's start() after the socket opens.
  * Polls the command file every 5s and processes new lines sequentially (so the
  * inter-send gap and day cap actually throttle outbound traffic).
@@ -247,7 +266,7 @@ export function attachCommandDrainer(getSock, getReady) {
         try { cmd = JSON.parse(lines[i]); } catch { writeCursor(i + 1); continue; }
 
         const cap = readDayCap();
-        const isSend = cmd.op === 'add' || cmd.op === 'send';
+        const isSend = cmd.op === 'add' || cmd.op === 'send' || cmd.op === 'send-group';
         if (isSend && cap.count >= MAX_PER_DAY) {
           appendResult({ id: cmd.id, ok: false, op: cmd.op, code: 429,
             detail: `daily send cap ${MAX_PER_DAY} reached` });
@@ -259,6 +278,7 @@ export function attachCommandDrainer(getSock, getReady) {
         try {
           if (cmd.op === 'add') result = await doAdd(sock, cmd.number, cmd.group_jid);
           else if (cmd.op === 'send') result = await doSend(sock, cmd.number, cmd.text);
+          else if (cmd.op === 'send-group') result = await doSendGroup(sock, cmd.group_jid, cmd.text);
           else if (cmd.op === 'list') result = await doListGroups(sock);
           else if (cmd.op === 'check-admin') result = await doCheckAdmin(sock, cmd.group_jid);
           else result = { ok: false, op: cmd.op, detail: 'unknown op' };

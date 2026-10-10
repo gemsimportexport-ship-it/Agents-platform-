@@ -46,6 +46,15 @@
       "enabled": true,
       "mem_cap_mb": 300,
       "description": "Daily: add billed Zoho customers to WhatsApp Community (or invite + 7-day reminders), report to Telegram"
+    },
+    {
+      "name": "shop-demand",
+      "type": "scheduled",
+      "entrypoint": "agents.shop-demand.run:main",
+      "schedule": "0 21 * * *",
+      "enabled": false,
+      "mem_cap_mb": 250,
+      "description": "Daily after business hours: scan today's Zoho invoices, run adaptive learning low-stock model, post ONE consolidated SHOP DEMAND list to the SHOP DEMAND WhatsApp group (reuses Baileys wa-capture session). Starts dry-run + disabled; enable after group-JID discovery and a dry-run check."
     }
   ]
 }
