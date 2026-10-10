@@ -86,7 +86,7 @@ async function doCheckAdmin(sock, groupJid) {
   };
   const out = { group_jid: groupJid };
   try {
-    const md = await sock.groupMetadata(groupJid);
+    const md = await withTimeout(sock.groupMetadata(groupJid), 20000, `groupMetadata ${groupJid}`);
     const parts = md.participants || [];
     const meP = parts.find((p) => isMe(p.id));
     out.subject = md.subject;
@@ -97,7 +97,7 @@ async function doCheckAdmin(sock, groupJid) {
     // also check the PARENT community group (adding members is a community-admin right)
     if (md.linkedParent) {
       try {
-        const pmd = await sock.groupMetadata(md.linkedParent);
+        const pmd = await withTimeout(sock.groupMetadata(md.linkedParent), 20000, `groupMetadata parent ${md.linkedParent}`);
         const pMe = (pmd.participants || []).find((p) => isMe(p.id));
         out.parent_subject = pmd.subject;
         out.parent_your_role = pMe ? (pMe.admin || 'member') : 'not a participant';
@@ -116,7 +116,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Race a promise against a hard timeout so a hung WhatsApp call (e.g. an add
 // that WhatsApp never answers for a particular number) can never block the
 // drainer indefinitely — it rejects with a TIMEOUT marker instead.
-function withTimeout(promise, ms, label) {
+export function withTimeout(promise, ms, label) {
   let t;
   const timeout = new Promise((_, reject) => {
     t = setTimeout(() => reject(new Error(`TIMEOUT after ${ms}ms: ${label}`)), ms);
@@ -159,7 +159,7 @@ async function doAdd(sock, number, groupJid) {
  * table to RESULT_FILE (as one result line) AND to the service log.
  */
 async function doListGroups(sock) {
-  const groups = await sock.groupFetchAllParticipating();
+  const groups = await withTimeout(sock.groupFetchAllParticipating(), 25000, 'groupFetchAllParticipating');
   const me = (sock.user && sock.user.id ? sock.user.id : '').split(':')[0].split('@')[0];
   const rows = Object.values(groups).map((g) => {
     const participants = g.participants || [];
@@ -203,12 +203,24 @@ async function doSend(sock, number, text) {
  */
 export function attachCommandDrainer(getSock, getReady) {
   let busy = false;
+  let busySince = 0;
+  const BUSY_MAX_MS = 90000;   // watchdog: no single drain pass may hold busy longer than this
   fs.mkdirSync(path.dirname(CMD_FILE), { recursive: true });
   if (!fs.existsSync(CMD_FILE)) fs.writeFileSync(CMD_FILE, '');
   log('command drainer attached. cmd:', CMD_FILE);
 
   setInterval(async () => {
-    if (busy) return;
+    if (busy) {
+      // Watchdog: if a prior pass has been "busy" far longer than any wrapped
+      // call could legitimately take, assume it is wedged and force it clear so
+      // the drainer can never freeze permanently on one pathological command.
+      if (busySince && (Date.now() - busySince) > BUSY_MAX_MS) {
+        log('drain watchdog: busy stuck >', BUSY_MAX_MS, 'ms — force clearing');
+        busy = false;
+      } else {
+        return;
+      }
+    }
     const sock = getSock();
     if (!sock) return;
     // Wait until the connection has fully settled before executing commands.
@@ -216,6 +228,7 @@ export function attachCommandDrainer(getSock, getReady) {
     // up on the next tick once ready, so nothing is silently lost.
     if (getReady && !getReady()) return;
     busy = true;
+    busySince = Date.now();
     try {
       const lines = fs.readFileSync(CMD_FILE, 'utf8').split('\n').filter((l) => l.trim());
       let cursor = readCursor();
@@ -253,6 +266,7 @@ export function attachCommandDrainer(getSock, getReady) {
       log('drain error:', e.message);
     } finally {
       busy = false;
+      busySince = 0;
     }
   }, 5000);
 }

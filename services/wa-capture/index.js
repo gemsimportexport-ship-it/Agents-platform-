@@ -24,7 +24,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
-import { attachCommandDrainer } from './wa-commands.js';
+import { attachCommandDrainer, withTimeout } from './wa-commands.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');                 // platform root
@@ -160,7 +160,7 @@ async function start() {
         drainerAttached = true;
       }
       try {
-        const groups = await sock.groupFetchAllParticipating();
+        const groups = await withTimeout(sock.groupFetchAllParticipating(), 25000, 'post-connect groupFetchAllParticipating');
         const match = Object.values(groups).find((g) => g.subject === GROUP_NAME);
         if (match) { targetJid = match.id; log('watching group jid', targetJid); startOutbox(sock); }
         else log('GROUP NOT FOUND — check WA_GROUP_NAME. Watching none.');
