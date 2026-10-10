@@ -24,7 +24,7 @@ def build(decisions, msg_cfg):
 
     needing.sort(key=_urgency)
 
-    header = msg_cfg.get("header", "📦 SHOP DEMAND")
+    header = msg_cfg.get("header", "SHOP DEMAND")
     intro = msg_cfg.get("intro", "The following products require replenishment:")
     footer = msg_cfg.get("footer",
                          "Generated automatically from today's sales and inventory analysis.")

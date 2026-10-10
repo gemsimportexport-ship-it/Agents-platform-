@@ -238,7 +238,7 @@ def main():
         if not cfg["run"].get("send_when_empty", False):
             print("\n[no replenishment needed today — no message sent]\n")
             return 0
-        text = (f"{cfg['message'].get('header', '📦 SHOP DEMAND')}\n\n"
+        text = (f"{cfg['message'].get('header', 'SHOP DEMAND')}\n\n"
                 "No products require replenishment today. ✅")
 
     print("\n" + "=" * 60 + "\n" + text + "\n" + "=" * 60 + "\n")

@@ -35,7 +35,7 @@
 
   "message": {
     "_comment": "Message layout. show_details appends tier / stock / sold-today beside each product line; keep false for the clean list in the spec. max_products caps the WhatsApp message length (overflow is summarised as '+N more').",
-    "header": "📦 SHOP DEMAND",
+    "header": "SHOP DEMAND",
     "intro": "The following products require replenishment:",
     "footer": "Generated automatically from today's sales and inventory analysis.",
     "show_details": false,
