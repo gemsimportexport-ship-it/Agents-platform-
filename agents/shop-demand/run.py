@@ -26,6 +26,15 @@ import os
 import sys
 from datetime import datetime
 
+# On Windows the console often prints UTF-8 text through a cp1252 codec, which
+# mojibakes the 📦 emoji in the dry-run preview (the WhatsApp SEND is unaffected —
+# it uses the raw string). Force stdout/stderr to UTF-8 so the preview is clean.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))     # agents-platform root
 for _p in (ROOT, HERE):
