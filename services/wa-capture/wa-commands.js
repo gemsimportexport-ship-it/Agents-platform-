@@ -232,6 +232,16 @@ export function attachCommandDrainer(getSock, getReady) {
     try {
       const lines = fs.readFileSync(CMD_FILE, 'utf8').split('\n').filter((l) => l.trim());
       let cursor = readCursor();
+      // Guard: if the command file was truncated/rewritten (fewer lines than the
+      // stored cursor), the cursor is stale and points PAST the end — the loop
+      // `for (i=cursor; i<lines.length)` would then never run and EVERY new
+      // command is silently skipped (no result ever written, Python times out).
+      // Clamp it back to the current length so fresh commands are processed.
+      if (cursor > lines.length) {
+        log('cursor', cursor, '> lines', lines.length, '— file shrank; clamping cursor to', lines.length);
+        cursor = lines.length;
+        writeCursor(cursor);
+      }
       for (let i = cursor; i < lines.length; i++) {
         let cmd;
         try { cmd = JSON.parse(lines[i]); } catch { writeCursor(i + 1); continue; }
