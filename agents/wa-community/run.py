@@ -124,6 +124,98 @@ def manual_alert_text(name, phone):
     )
 
 
+def _process_customer(conn, cfg, bridge, cid, name, number, src, first_date,
+                      live, attempt_add, add_group, link, stats,
+                      sends_this_run, max_sends):
+    """Add-or-invite ONE customer. Shared by the pending-retry pass and the
+    new-invoice pass so both behave identically. Returns the updated
+    sends_this_run counter.
+
+    A customer still in 'pending' after this (no number, or a timed-out
+    add/invite) is left pending on purpose -- the next day's run retries it.
+    """
+    cdb.upsert_customer(conn, cid, name, number, src, first_date)
+    row = cdb.get_customer(conn, cid)
+
+    if not number:
+        stats["no_number"] += 1
+        stats["no_number_list"].append(f"{name} (Zoho id {cid})")
+        cdb.set_status(conn, cid, row["community_status"], notes="no WhatsApp number")
+        return sends_this_run
+
+    if row["community_status"] == "joined":
+        stats["already_in"] += 1
+        return sends_this_run
+
+    # only 'pending' customers get first-contact (add/invite) here; 'invited'
+    # customers are handled by the reminder pass.
+    if row["community_status"] != "pending":
+        return sends_this_run
+
+    added = False
+    res = {}
+    if attempt_add:
+        if live and sends_this_run < max_sends:
+            res = bridge.add_to_community(number, add_group)
+            sends_this_run += 1
+            # A Baileys timeout is UNKNOWN, not a refusal: leave pending so the
+            # next run re-attempts and gets a clean 200/409.
+            if res.get("timeout"):
+                log.warning("auto-add TIMEOUT for %s (%s) — left pending, will retry next run",
+                            name, number)
+                return sends_this_run
+            added = bool(res.get("ok"))
+            if not added:
+                log.info("auto-add refused for %s (%s): %s", name, number, res.get("detail"))
+        elif not live:
+            log.info("[dry-run] would attempt auto-add %s (%s)", name, number)
+
+    if added:
+        if res.get("code") == 409:
+            stats["already_in"] += 1
+            cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                           notes="already in community")
+        else:
+            stats["added"] += 1
+            cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                           notes="auto-added")
+    else:
+        # Scenario 2: send personal invite link
+        msg = cfg["messages"]["invite"].format(name=name, link=link)
+        if live and sends_this_run < max_sends:
+            res = bridge.send_text(number, msg)
+            sends_this_run += 1
+            if res.get("timeout"):
+                log.warning("invite TIMEOUT for %s (%s) — left pending, will retry next run",
+                            name, number)
+                return sends_this_run
+            if res.get("ok"):
+                stats["invites"] += 1
+                cdb.set_status(conn, cid, "invited", invite_sent_date=_now_iso(),
+                               reminder_count=0, notes="invite sent")
+            else:
+                stats["errors"] += 1
+                log.warning("invite send failed %s: %s", number, res.get("detail"))
+        elif not live:
+            stats["invites"] += 1
+            log.info("[dry-run] would send invite to %s (%s)", name, number)
+
+    return sends_this_run
+
+
+def _resolve_number(client, conn, cid, fallback_name, cc):
+    """Resolve a customer's WhatsApp number, preferring a stored one, else a
+    fresh Zoho contact fetch. Returns (number, source, name)."""
+    existing = cdb.get_customer(conn, cid)
+    if existing and existing["mobile"]:
+        return existing["mobile"], existing["number_source"], (existing["customer_name"] or fallback_name)
+    contact = client.fetch_customer(cid)
+    dn = contact.get("contact_name") or fallback_name or ""
+    name = contact.get("contact_name") or fallback_name or dn
+    number, src = zoho_mod.extract_number(dn, contact.get("phone"), contact.get("mobile"), cc)
+    return number, src, name
+
+
 def run(mode):
     cfg = _cfg()
     emergency = bool(cfg["run"].get("emergency_stop"))
@@ -191,89 +283,46 @@ def run(mode):
         if meta["first_date"] and meta["first_date"] > newest_date:
             newest_date = meta["first_date"]
 
-    # ---- 2+3. process each newly-billed customer ----
+    # ---- 2. PENDING RETRY PASS (from prior runs) ----
+    # Customers seen on an earlier day but still 'pending' (no number back then,
+    # or a timed-out add/invite). Re-check each: if a number is now in Zoho they
+    # get added/invited; if still none they stay pending for tomorrow. This is
+    # what guarantees no billed customer is ever permanently skipped.
+    pending_rows = cdb.customers_pending(conn)
+    if pending_rows:
+        log.info("pending-retry pass: %d customer(s) carried over from prior runs",
+                 len(pending_rows))
+    retried = 0
+    for prow in pending_rows:
+        pcid = prow["customer_id"]
+        try:
+            # always re-fetch from Zoho in case a number was added since
+            number, src, name = _resolve_number(client, conn, pcid,
+                                                 prow["customer_name"], cc)
+            # if we had NO number before and Zoho still has none, skip the
+            # (already-counted) churn but keep it pending.
+            before = sends_this_run
+            sends_this_run = _process_customer(
+                conn, cfg, bridge, pcid, name, number, src,
+                prow["first_invoice_date"], live, attempt_add, add_group,
+                link, stats, sends_this_run, max_sends)
+            if sends_this_run > before:
+                retried += 1
+        except Exception as e:
+            stats["errors"] += 1
+            log.exception("pending retry for %s failed: %s", pcid, e)
+    if pending_rows:
+        log.info("pending-retry pass done: %d acted on this run", retried)
+
+    # ---- 3. process each newly-billed customer ----
     for cid, meta in unique.items():
         try:
-            existing = cdb.get_customer(conn, cid)
-            # resolve number: prefer existing stored number, else fetch contact
-            number, src, name = None, "none", meta["customer_name"]
-            if existing and existing["mobile"]:
-                number, src = existing["mobile"], existing["number_source"]
-            else:
-                contact = client.fetch_customer(cid)
-                dn = contact.get("contact_name") or meta["customer_name"] or ""
-                name = contact.get("contact_name") or meta["customer_name"] or dn
-                number, src = zoho_mod.extract_number(
-                    dn, contact.get("phone"), contact.get("mobile"), cc)
-
-            cdb.upsert_customer(conn, cid, name, number, src, meta["first_date"])
-            row = cdb.get_customer(conn, cid)
-
-            if not number:
-                stats["no_number"] += 1
-                stats["no_number_list"].append(f"{name} (Zoho id {cid})")
-                cdb.set_status(conn, cid, row["community_status"],
-                               notes="no WhatsApp number")
-                continue
-
-            if row["community_status"] == "joined":
-                stats["already_in"] += 1
-                continue
-
-            # Pending/new OR already invited customers get processed in the
-            # reminder pass below for 'invited'; here we handle first contact.
-            if row["community_status"] == "pending":
-                added = False
-                if attempt_add:
-                    if live and sends_this_run < max_sends:
-                        res = bridge.add_to_community(number, add_group)
-                        sends_this_run += 1
-                        # A Baileys timeout is UNKNOWN, not a refusal: the add may
-                        # have landed. Leave the customer 'pending' (no invite, no
-                        # error) so the next run re-attempts and gets a clean 200/409.
-                        if res.get("timeout"):
-                            log.warning("auto-add TIMEOUT for %s (%s) — left pending, will retry next run",
-                                        name, number)
-                            continue
-                        added = bool(res.get("ok"))
-                        if not added:
-                            log.info("auto-add refused for %s (%s): %s",
-                                     name, number, res.get("detail"))
-                    elif not live:
-                        log.info("[dry-run] would attempt auto-add %s (%s)", name, number)
-
-                if added:
-                    # 409 = already a member (not a new add); 200 = newly added.
-                    if res.get("code") == 409:
-                        stats["already_in"] += 1
-                        cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
-                                       notes="already in community")
-                    else:
-                        stats["added"] += 1
-                        cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
-                                       notes="auto-added")
-                else:
-                    # Scenario 2: send personal invite link
-                    msg = cfg["messages"]["invite"].format(name=name, link=link)
-                    if live and sends_this_run < max_sends:
-                        res = bridge.send_text(number, msg)
-                        sends_this_run += 1
-                        if res.get("timeout"):
-                            # Unknown — leave pending, retry next run, don't count error.
-                            log.warning("invite TIMEOUT for %s (%s) — left pending, will retry next run",
-                                        name, number)
-                            continue
-                        if res.get("ok"):
-                            stats["invites"] += 1
-                            cdb.set_status(conn, cid, "invited",
-                                           invite_sent_date=_now_iso(),
-                                           reminder_count=0, notes="invite sent")
-                        else:
-                            stats["errors"] += 1
-                            log.warning("invite send failed %s: %s", number, res.get("detail"))
-                    elif not live:
-                        stats["invites"] += 1
-                        log.info("[dry-run] would send invite to %s (%s)", name, number)
+            number, src, name = _resolve_number(client, conn, cid,
+                                                 meta["customer_name"], cc)
+            sends_this_run = _process_customer(
+                conn, cfg, bridge, cid, name, number, src,
+                meta["first_date"], live, attempt_add, add_group,
+                link, stats, sends_this_run, max_sends)
         except Exception as e:
             stats["errors"] += 1
             log.exception("customer %s failed: %s", cid, e)
