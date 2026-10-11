@@ -153,6 +153,19 @@ def customers_awaiting_reminder(conn):
     ).fetchall()
 
 
+def customers_pending(conn):
+    """Rows still in 'pending' from a PRIOR run (seen before, not yet added/invited).
+
+    These are customers who had no WhatsApp number (or a timed-out add/invite) on
+    an earlier day. Each new run re-checks them: if a number is now present in
+    Zoho they get added/invited; if still none they stay pending for the next day.
+    So no billed customer is ever permanently skipped.
+    """
+    return conn.execute(
+        "SELECT * FROM customers WHERE community_status='pending'"
+    ).fetchall()
+
+
 def record_run(conn, run_id, mode, report):
     conn.execute(
         "INSERT OR REPLACE INTO runs(run_id, started_at, mode, report_json) VALUES (?,?,?,?)",
