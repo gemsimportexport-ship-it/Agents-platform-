@@ -21,7 +21,7 @@
  */
 import https from "node:https";
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -98,6 +98,26 @@ async function sendMsg(text) {
   } catch (e) { log("sendMessage failed:", e.message); }
 }
 
+// ---- poll store (maps a sent poll -> its customer options) ----------------
+// Persisted to disk so an owner vote still resolves after a service restart.
+const POLL_STORE = path.join(__dirname, "polls.json");
+function loadPolls() {
+  try { return JSON.parse(readFileSync(POLL_STORE, "utf8")); }
+  catch { return {}; }
+}
+function savePolls(obj) {
+  try { writeFileSync(POLL_STORE, JSON.stringify(obj)); }
+  catch (e) { log("savePolls failed:", e.message); }
+}
+let polls = loadPolls();
+// Prune to the newest 20 polls so the file never grows unbounded.
+function prunePolls() {
+  const ids = Object.keys(polls);
+  if (ids.length <= 20) return;
+  ids.sort((a, b) => (polls[a].ts || 0) - (polls[b].ts || 0));
+  for (const id of ids.slice(0, ids.length - 20)) delete polls[id];
+}
+
 // ---- Python skip_cli bridge (single DB owner) -----------------------------
 function runSkipCli(verb, args = {}) {
   return new Promise((resolve) => {
@@ -119,27 +139,105 @@ function runSkipCli(verb, args = {}) {
   });
 }
 
+async function sendPoll(question, options) {
+  try {
+    const res = await tg("sendPoll", {
+      chat_id: CHAT_ID,
+      question: question.slice(0, 300),
+      options: options.map((o) => o.slice(0, 100)),
+      is_anonymous: false,              // we must see WHO voted (owner-only)
+      allows_multiple_answers: true,    // owner can tick several "Skip X" at once
+    });
+    return res && res.ok ? res.result : null;
+  } catch (e) { log("sendPoll failed:", e.message); return null; }
+}
+
 // ---- command handlers -----------------------------------------------------
 async function handleSkipRequest(names, fromName) {
   const res = await runSkipCli("request", { names: names.join(", "), by: fromName });
   if (!res.ok) { await sendMsg("Skip failed: " + (res.error || "unknown")); return; }
-  const lines = ["🛑 Skip request — needs owner approval", ""];
-  if (res.created.length) {
-    res.created.forEach((c, i) => {
-      let l = `${i + 1}. ${c.customer_name}` + (c.mobile ? `  (${c.mobile})` : "");
-      if (c.other_matches && c.other_matches.length)
-        l += `\n   (also matched: ${c.other_matches.join("; ")})`;
-      lines.push(l);
-    });
-    lines.push("");
-    lines.push("Owner: reply  \"all approved\"  to skip all,");
-    lines.push("or  \"skip approved <name>\"  /  \"don't skip <name>\"  for specific ones.");
-  } else {
-    lines.push("No matching PENDING customer found.");
+
+  if (!res.created.length) {
+    let m = "No matching PENDING customer found.";
+    if (res.not_found && res.not_found.length)
+      m += "\nNot found (not pending / unknown name): " + res.not_found.join(", ");
+    await sendMsg(m);
+    return;
   }
+
+  // Telegram polls cap at 10 options. Reserve 2 for "approve all" + "don't skip
+  // any", leaving 8 customer rows. If more matched, poll the first 8 and tell
+  // the owner to run @skip again for the rest.
+  const MAX_CUST = 8;
+  const custs = res.created.slice(0, MAX_CUST);
+  const overflow = res.created.length - custs.length;
+
+  const options = ["✅ Approve ALL"];
+  custs.forEach((c) => {
+    const label = c.customer_name + (c.mobile ? ` (${c.mobile})` : "");
+    options.push("Skip: " + label);
+  });
+  options.push("❌ Don't skip any");
+
+  let q = "🛑 Skip these customers? Owner, tap your choice:";
+  if (overflow > 0) q += `  (+${overflow} more — run @skip again for them)`;
+
+  const poll = await sendPoll(q, options);
+  if (!poll || !poll.poll) { await sendMsg("Could not create the approval poll. Try again."); return; }
+
+  // Map option index -> customer name (null for the two control rows).
+  const optionMap = {};
+  custs.forEach((c, i) => { optionMap[i + 1] = c.customer_name; });   // +1 skips "Approve ALL"
+  const approveAllIdx = 0;
+  const dontSkipIdx = options.length - 1;
+
+  polls[poll.poll.id] = {
+    ts: Date.now(),
+    optionMap,
+    approveAllIdx,
+    dontSkipIdx,
+    customerNames: custs.map((c) => c.customer_name),
+    done: false,
+  };
+  prunePolls();
+  savePolls(polls);
   if (res.not_found && res.not_found.length)
-    lines.push("\nNot found (not pending / unknown name): " + res.not_found.join(", "));
-  await sendMsg(lines.join("\n"));
+    await sendMsg("Not found (not pending / unknown name): " + res.not_found.join(", "));
+}
+
+// Owner taps poll option(s) -> apply approve/reject. Only the owner's vote counts.
+async function handlePollAnswer(pa) {
+  const voterId = String(pa.user?.id || "");
+  if (OWNER_ID && voterId !== OWNER_ID) {
+    // Someone other than the owner voted — ignore it entirely.
+    return;
+  }
+  const rec = polls[pa.poll_id];
+  if (!rec || rec.done) return;
+  const chosen = Array.isArray(pa.option_ids) ? pa.option_ids : [];
+  if (!chosen.length) return;   // owner retracted the vote
+
+  // "Don't skip any" wins if ticked.
+  if (chosen.includes(rec.dontSkipIdx)) {
+    await handleDecision([], false);
+    rec.done = true; savePolls(polls);
+    return;
+  }
+  // "Approve ALL" ticked, or every customer row ticked.
+  const custRows = Object.keys(rec.optionMap).map(Number);
+  const allRowsTicked = custRows.length && custRows.every((i) => chosen.includes(i));
+  if (chosen.includes(rec.approveAllIdx) || allRowsTicked) {
+    await handleDecision([], true);
+    rec.done = true; savePolls(polls);
+    return;
+  }
+  // Specific customers ticked -> approve those; the untouched ones are rejected
+  // so they don't linger as awaiting requests.
+  const approveNames = chosen.map((i) => rec.optionMap[i]).filter(Boolean);
+  const rejectNames = rec.customerNames.filter((n) => !approveNames.includes(n));
+  if (approveNames.length) await handleDecision(approveNames, true);
+  if (rejectNames.length) await handleDecision(rejectNames, false);
+  rec.done = true; savePolls(polls);
 }
 
 async function handleDecision(names, approved) {
@@ -230,10 +328,15 @@ async function handleMessage(msg) {
 let offset = 0;
 async function poll() {
   try {
-    const res = await tg("getUpdates", { offset, timeout: POLL_TIMEOUT, allowed_updates: ["message"] });
+    const res = await tg("getUpdates", { offset, timeout: POLL_TIMEOUT, allowed_updates: ["message", "poll_answer"] });
     if (res && res.ok && Array.isArray(res.result)) {
       for (const u of res.result) {
         offset = u.update_id + 1;
+        if (u.poll_answer) {
+          try { await handlePollAnswer(u.poll_answer); }
+          catch (e) { log("handlePollAnswer error:", e.message); }
+          continue;
+        }
         const msg = u.message;
         if (!msg) continue;
         // only react to messages in OUR configured chat
