@@ -172,12 +172,11 @@ async function handleSkipRequest(names, fromName) {
   const custs = res.created.slice(0, MAX_CUST);
   const overflow = res.created.length - custs.length;
 
-  const options = ["✅ Approve ALL"];
+  const options = ["✅ Approve ALL", "❌ Reject ALL"];
   custs.forEach((c) => {
     const label = c.customer_name + (c.mobile ? ` (${c.mobile})` : "");
     options.push("Skip: " + label);
   });
-  options.push("❌ Don't skip any");
 
   let q = "🛑 Skip these customers? Owner, tap your choice:";
   if (overflow > 0) q += `  (+${overflow} more — run @skip again for them)`;
@@ -185,11 +184,11 @@ async function handleSkipRequest(names, fromName) {
   const poll = await sendPoll(q, options);
   if (!poll || !poll.poll) { await sendMsg("Could not create the approval poll. Try again."); return; }
 
-  // Map option index -> customer name (null for the two control rows).
+  // Option order: 0 = Approve ALL, 1 = Reject ALL, 2.. = customers.
   const optionMap = {};
-  custs.forEach((c, i) => { optionMap[i + 1] = c.customer_name; });   // +1 skips "Approve ALL"
+  custs.forEach((c, i) => { optionMap[i + 2] = c.customer_name; });
   const approveAllIdx = 0;
-  const dontSkipIdx = options.length - 1;
+  const dontSkipIdx = 1;
 
   polls[poll.poll.id] = {
     ts: Date.now(),
