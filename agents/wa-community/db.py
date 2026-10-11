@@ -52,6 +52,23 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+
+-- Telegram-driven skip requests awaiting the owner's approval. A request is
+-- created when someone posts '@skip <name>' in the group; it matches a PENDING
+-- customer and sits in status 'awaiting_approval' until the owner replies
+-- 'all approved' / 'skip approved <name>'. On approval the customer is marked
+-- 'skipped' in the customers table and the request moves to 'approved'.
+CREATE TABLE IF NOT EXISTS skip_requests (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id   TEXT NOT NULL,
+    customer_name TEXT,
+    requested_by  TEXT,              -- Telegram user id / name who asked
+    status        TEXT NOT NULL DEFAULT 'awaiting_approval',  -- awaiting_approval|approved|rejected
+    created_at    TEXT,
+    decided_at    TEXT,
+    decided_by    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skipreq_status ON skip_requests(status);
 """
 
 
@@ -160,10 +177,109 @@ def customers_pending(conn):
     an earlier day. Each new run re-checks them: if a number is now present in
     Zoho they get added/invited; if still none they stay pending for the next day.
     So no billed customer is ever permanently skipped.
+
+    'skipped' customers are intentionally EXCLUDED (status != 'pending'), so an
+    approved skip permanently removes a customer from the retry loop.
     """
     return conn.execute(
         "SELECT * FROM customers WHERE community_status='pending'"
     ).fetchall()
+
+
+# ---- skip-list (Telegram-driven, approval-gated) --------------------------
+def search_pending_by_name(conn, query):
+    """Fuzzy-find PENDING customers whose name matches `query` (case-insensitive
+    substring + token overlap). Only 'pending' rows are searchable, so a joined
+    or already-skipped customer can never be matched by a skip command.
+
+    Returns a list of (customer_id, customer_name, mobile) tuples, best first.
+    """
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    q_tokens = [t for t in q.replace(",", " ").split() if t]
+    rows = conn.execute(
+        "SELECT customer_id, customer_name, mobile FROM customers "
+        "WHERE community_status='pending'"
+    ).fetchall()
+    scored = []
+    for r in rows:
+        name = (r["customer_name"] or "").lower()
+        if not name:
+            continue
+        score = 0
+        if q in name:
+            score = 100 + (50 if name.startswith(q) else 0)
+        else:
+            # token overlap: how many query words appear in the name
+            hits = sum(1 for t in q_tokens if t in name)
+            if hits:
+                score = int(100 * hits / len(q_tokens))
+        if score > 0:
+            scored.append((score, r["customer_id"], r["customer_name"], r["mobile"]))
+    scored.sort(key=lambda x: (-x[0], x[2] or ""))
+    return [(cid, nm, mob) for _, cid, nm, mob in scored]
+
+
+def mark_skipped(conn, customer_id, note="skipped via Telegram approval"):
+    """Permanently remove a customer from the add/invite loop. Only a PENDING
+    customer can be skipped (a joined customer is left alone)."""
+    row = get_customer(conn, customer_id)
+    if not row:
+        return False
+    if row["community_status"] == "joined":
+        return False
+    set_status(conn, customer_id, "skipped", notes=note)
+    return True
+
+
+def unskip(conn, customer_id, note="unskipped via Telegram"):
+    """Bring a skipped customer back into the pending loop."""
+    row = get_customer(conn, customer_id)
+    if not row or row["community_status"] != "skipped":
+        return False
+    set_status(conn, customer_id, "pending", notes=note)
+    return True
+
+
+def list_skipped(conn):
+    return conn.execute(
+        "SELECT customer_id, customer_name, mobile FROM customers "
+        "WHERE community_status='skipped' ORDER BY customer_name"
+    ).fetchall()
+
+
+# ---- skip_requests (approval queue) ---------------------------------------
+def add_skip_request(conn, customer_id, customer_name, requested_by):
+    """Create an awaiting-approval skip request. If one already awaits approval
+    for this customer, return that one instead of duplicating."""
+    existing = conn.execute(
+        "SELECT * FROM skip_requests WHERE customer_id=? AND status='awaiting_approval'",
+        (customer_id,),
+    ).fetchone()
+    if existing:
+        return existing["id"], False
+    cur = conn.execute(
+        "INSERT INTO skip_requests(customer_id, customer_name, requested_by, status, created_at) "
+        "VALUES (?, ?, ?, 'awaiting_approval', ?)",
+        (customer_id, customer_name, requested_by, _now()),
+    )
+    conn.commit()
+    return cur.lastrowid, True
+
+
+def pending_skip_requests(conn):
+    return conn.execute(
+        "SELECT * FROM skip_requests WHERE status='awaiting_approval' ORDER BY id"
+    ).fetchall()
+
+
+def decide_skip_request(conn, req_id, approved, decided_by):
+    conn.execute(
+        "UPDATE skip_requests SET status=?, decided_at=?, decided_by=? WHERE id=?",
+        ("approved" if approved else "rejected", _now(), decided_by, req_id),
+    )
+    conn.commit()
 
 
 def record_run(conn, run_id, mode, report):

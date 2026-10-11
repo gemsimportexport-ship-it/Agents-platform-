@@ -1,0 +1,10 @@
+{
+  "name": "tg-skip",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram listener for the wa-community skip-list (owner-approved customer skips). Node built-in https only; shells out to the Python skip_cli for all DB work.",
+  "type": "module",
+  "main": "index.js",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=20" }
+}
