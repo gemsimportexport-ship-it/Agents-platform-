@@ -45,7 +45,12 @@ def build(decisions, msg_cfg):
                 extra.append("↑ demand")
             lines.append(f"- {name}  ({', '.join(extra)})")
         else:
-            lines.append(f"- {name}")
+            # Clean list: append available qty after the name, e.g.
+            #   NOTHING CMF BUDS PRO COPY PODS (CIRCLE)  (64)
+            if d.get("stock") is not None:
+                lines.append(f"- {name}  ({d['stock']})")
+            else:
+                lines.append(f"- {name}")
 
     overflow = len(needing) - len(shown)
     if overflow > 0:

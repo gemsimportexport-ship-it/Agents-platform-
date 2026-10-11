@@ -1,57 +1,71 @@
 {
-  "_comment": "SHOP DEMAND agent. Scans today's Zoho invoices, runs an adaptive learning low-stock model, and posts ONE consolidated SHOP DEMAND list to a dedicated WhatsApp group via the EXISTING Baileys wa-capture session (no second WA client). Secrets reused from zoho-cp-sync creds + platform .env.",
-
-  "zoho": {
-    "_comment": "Reuse the proven CP Auto Update agent's Zoho OAuth app. Overridable by env ZOHO_CREDENTIALS. Falls back to platform .env (ZOHO_* vars) if the file is missing.",
-    "credentials_path": "/Users/vishalahuja/.kiro/crew/workspace/zoho-cp-sync/config/zoho_credentials.json",
-    "invoice_page_size": 200,
-    "item_page_size": 200,
-    "http_timeout_secs": 90,
-    "http_retries": 4,
-    "http_backoff_secs": 5
-  },
-
-  "whatsapp": {
-    "_comment": "Bridge files shared with the Baileys wa-capture service. The Python agent WRITES one command here; the Node drainer in wa-capture executes it and writes a result back. target_group_jid is the SHOP DEMAND group's JID (…@g.us). Leave it empty and run with --discover-group to print the JID of every group so you can fill it in.",
-    "commands_file": "data/wa_commands.jsonl",
-    "results_file": "data/wa_results.jsonl",
-    "target_group_name": "SHOP DEMAND",
-    "target_group_jid": "",
-    "result_wait_secs": 60
-  },
-
-  "model": {
-    "_comment": "Adaptive learning low-stock model. alpha = EWMA responsiveness (0.3 ~ last ~3 days dominate). min_days_remaining = replenish if estimated cover drops below this many days. trend_factor = today vs learned avg to flag a rising-demand product. Tiers are keyed on LEARNED velocity (pieces/day): cover_days = how many days of sales to always keep on the shelf (becomes the reorder point), floor = absolute minimum reorder point. Faster tiers get more cover_days so they trigger earlier (per spec).",
-    "ewma_alpha": 0.3,
-    "min_days_remaining": 2.0,
-    "trend_factor": 1.5,
-    "tiers": [
-      { "name": "slow",      "max_velocity": 5,     "cover_days": 3, "floor": 2 },
-      { "name": "medium",    "max_velocity": 50,    "cover_days": 4, "floor": 10 },
-      { "name": "fast",      "max_velocity": 200,   "cover_days": 5, "floor": 40 },
-      { "name": "very_fast", "max_velocity": 100000,"cover_days": 6, "floor": 80 }
-    ]
-  },
-
-  "message": {
-    "_comment": "Message layout. show_details appends tier / stock / sold-today beside each product line; keep false for the clean list in the spec. max_products caps the WhatsApp message length (overflow is summarised as '+N more').",
-    "header": "📦 SHOP DEMAND",
-    "intro": "The following products require replenishment:",
-    "footer": "Generated automatically from today's sales and inventory analysis.",
-    "show_details": false,
-    "max_products": 80
-  },
-
-  "notifications": {
-    "_comment": "Admin alert channel for the error path (Zoho down after all retries). Reuses shared.notify -> direct Telegram (router is opt-in). group resolves via platform-root config notifications.telegram_chat_ids.",
-    "group": "cp-auto-update"
-  },
-
-  "run": {
-    "_comment": "mode: dry-run (scan + analyse + print the message, NO WhatsApp send) | live (also posts to the SHOP DEMAND group). send_when_empty: if false, no WhatsApp message is sent on a day where nothing needs replenishment (default). learn_in_dry_run: still fold today's sales into the velocity store during dry-run so the model keeps learning while you test.",
-    "mode": "dry-run",
-    "send_when_empty": false,
-    "learn_in_dry_run": true,
-    "emergency_stop": false
-  }
+    "_comment":  "SHOP DEMAND agent. Scans today\u0027s Zoho invoices, runs an adaptive learning low-stock model, and posts ONE consolidated SHOP DEMAND list to a dedicated WhatsApp group via the EXISTING Baileys wa-capture session (no second WA client). Secrets reused from zoho-cp-sync creds + platform .env.",
+    "zoho":  {
+                 "_comment":  "Reuse the proven CP Auto Update agent\u0027s Zoho OAuth app. Overridable by env ZOHO_CREDENTIALS. Falls back to platform .env (ZOHO_* vars) if the file is missing.",
+                 "credentials_path":  "/Users/vishalahuja/.kiro/crew/workspace/zoho-cp-sync/config/zoho_credentials.json",
+                 "invoice_page_size":  200,
+                 "item_page_size":  200,
+                 "http_timeout_secs":  90,
+                 "http_retries":  4,
+                 "http_backoff_secs":  5
+             },
+    "whatsapp":  {
+                     "_comment":  "Bridge files shared with the Baileys wa-capture service. The Python agent WRITES one command here; the Node drainer in wa-capture executes it and writes a result back. target_group_jid is the SHOP DEMAND group\u0027s JID (ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦@g.us). Leave it empty and run with --discover-group to print the JID of every group so you can fill it in.",
+                     "commands_file":  "C:\\agents\\agents\\wa-community\\data\\wa_commands.jsonl",
+                     "results_file":  "C:\\agents\\agents\\wa-community\\data\\wa_results.jsonl",
+                     "target_group_name":  "SHOP DEMAND",
+                     "target_group_jid":  "919179292222-1596693914@g.us",
+                     "result_wait_secs":  60
+                 },
+    "model":  {
+                  "_comment":  "Adaptive learning low-stock model. alpha = EWMA responsiveness (0.3 ~ last ~3 days dominate). min_days_remaining = replenish if estimated cover drops below this many days. trend_factor = today vs learned avg to flag a rising-demand product. Tiers are keyed on LEARNED velocity (pieces/day): cover_days = how many days of sales to always keep on the shelf (becomes the reorder point), floor = absolute minimum reorder point. Faster tiers get more cover_days so they trigger earlier (per spec).",
+                  "ewma_alpha":  0.3,
+                  "min_days_remaining":  2.0,
+                  "trend_factor":  1.5,
+                  "tiers":  [
+                                {
+                                    "name":  "slow",
+                                    "max_velocity":  5,
+                                    "cover_days":  3,
+                                    "floor":  2
+                                },
+                                {
+                                    "name":  "medium",
+                                    "max_velocity":  50,
+                                    "cover_days":  4,
+                                    "floor":  10
+                                },
+                                {
+                                    "name":  "fast",
+                                    "max_velocity":  200,
+                                    "cover_days":  5,
+                                    "floor":  40
+                                },
+                                {
+                                    "name":  "very_fast",
+                                    "max_velocity":  100000,
+                                    "cover_days":  6,
+                                    "floor":  80
+                                }
+                            ]
+              },
+    "message":  {
+                    "_comment":  "Message layout. show_details appends tier / stock / sold-today beside each product line; keep false for the clean list in the spec. max_products caps the WhatsApp message length (overflow is summarised as \u0027+N more\u0027).",
+                    "header":  "SHOP DEMAND",
+                    "intro":  "The following products require replenishment:",
+                    "footer":  "Generated automatically from today\u0027s sales and inventory analysis.",
+                    "show_details":  false,
+                    "max_products":  80
+                },
+    "notifications":  {
+                          "_comment":  "Admin alert channel for the error path (Zoho down after all retries). Reuses shared.notify -\u003e direct Telegram (router is opt-in). group resolves via platform-root config notifications.telegram_chat_ids.",
+                          "group":  "cp-auto-update"
+                      },
+    "run":  {
+                "_comment":  "mode: dry-run (scan + analyse + print the message, NO WhatsApp send) | live (also posts to the SHOP DEMAND group). send_when_empty: if false, no WhatsApp message is sent on a day where nothing needs replenishment (default). learn_in_dry_run: still fold today\u0027s sales into the velocity store during dry-run so the model keeps learning while you test.",
+                "mode":  "live",
+                "send_when_empty":  false,
+                "learn_in_dry_run":  true,
+                "emergency_stop":  false
+            }
 }
