@@ -137,14 +137,19 @@ def _process_customer(conn, cfg, bridge, cid, name, number, src, first_date,
     cdb.upsert_customer(conn, cid, name, number, src, first_date)
     row = cdb.get_customer(conn, cid)
 
-    if not number:
-        stats["no_number"] += 1
-        stats["no_number_list"].append(f"{name} (Zoho id {cid})")
-        cdb.set_status(conn, cid, row["community_status"], notes="no WhatsApp number")
+    # A customer the owner approved for skip is permanently out of the loop:
+    # never add/invite it AND never list it as "chase manually" in the report.
+    if row["community_status"] == "skipped":
         return sends_this_run
 
     if row["community_status"] == "joined":
         stats["already_in"] += 1
+        return sends_this_run
+
+    if not number:
+        stats["no_number"] += 1
+        stats["no_number_list"].append(name)
+        cdb.set_status(conn, cid, row["community_status"], notes="no WhatsApp number")
         return sends_this_run
 
     # only 'pending' customers get first-contact (add/invite) here; 'invited'
