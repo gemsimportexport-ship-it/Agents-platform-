@@ -43,14 +43,44 @@ def _split_names(s):
     return [n.strip() for n in s.replace("\n", ",").split(",") if n.strip()]
 
 
+def _norm(s):
+    return " ".join((s or "").lower().split())
+
+
+def _status_of_name(conn, name):
+    """Return the community_status of a customer whose name matches `name`
+    across ALL statuses (not just pending), so we can tell the owner WHY a
+    skip request didn't take: already skipped, already joined, or unknown.
+    """
+    nq = _norm(name)
+    if not nq:
+        return None
+    toks = nq.split()
+    rows = conn.execute(
+        "SELECT customer_name, community_status FROM customers"
+    ).fetchall()
+    for r in rows:
+        cn = _norm(r["customer_name"])
+        if not cn:
+            continue
+        if nq in cn or all(t in cn for t in toks):
+            return r["community_status"]
+    return None
+
+
 def cmd_request(conn, names, by):
     """Match each name against pending customers; create skip requests."""
     created = []
     not_found = []
+    already = []  # names that matched a non-pending customer (skipped/joined)
     for name in names:
         matches = cdb.search_pending_by_name(conn, name)
         if not matches:
-            not_found.append(name)
+            st = _status_of_name(conn, name)
+            if st in ("skipped", "joined"):
+                already.append({"name": name, "status": st})
+            else:
+                not_found.append(name)
             continue
         # take the single best match; ambiguity is surfaced in the reply
         cid, cname, mobile = matches[0]
@@ -60,7 +90,8 @@ def cmd_request(conn, names, by):
             "mobile": mobile, "new": is_new,
             "other_matches": [m[1] for m in matches[1:4]],  # up to 3 alternatives
         })
-    return {"ok": True, "action": "request", "created": created, "not_found": not_found}
+    return {"ok": True, "action": "request", "created": created,
+            "not_found": not_found, "already": already}
 
 
 def cmd_decide(conn, names, approved):

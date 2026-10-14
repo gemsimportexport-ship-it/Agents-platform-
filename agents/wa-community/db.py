@@ -194,17 +194,20 @@ def search_pending_by_name(conn, query):
 
     Returns a list of (customer_id, customer_name, mobile) tuples, best first.
     """
-    q = (query or "").strip().lower()
+    # collapse ALL runs of whitespace to a single space so a name stored with
+    # double/trailing spaces (e.g. "KARAN  VARDHANI") still matches a query
+    # typed with a single space ("karan vardhani").
+    q = " ".join((query or "").lower().replace(",", " ").split())
     if not q:
         return []
-    q_tokens = [t for t in q.replace(",", " ").split() if t]
+    q_tokens = [t for t in q.split() if t]
     rows = conn.execute(
         "SELECT customer_id, customer_name, mobile FROM customers "
         "WHERE community_status='pending'"
     ).fetchall()
     scored = []
     for r in rows:
-        name = (r["customer_name"] or "").lower()
+        name = " ".join((r["customer_name"] or "").lower().split())
         if not name:
             continue
         score = 0

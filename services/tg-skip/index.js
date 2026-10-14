@@ -159,6 +159,9 @@ async function handleSkipRequest(names, fromName) {
 
   if (!res.created.length) {
     let m = "No matching PENDING customer found.";
+    if (res.already && res.already.length)
+      m += "\nAlready handled (no action needed): " +
+        res.already.map((a) => `${a.name} — ${a.status}`).join(", ");
     if (res.not_found && res.not_found.length)
       m += "\nNot found (not pending / unknown name): " + res.not_found.join(", ");
     await sendMsg(m);
@@ -200,6 +203,9 @@ async function handleSkipRequest(names, fromName) {
   };
   prunePolls();
   savePolls(polls);
+  if (res.already && res.already.length)
+    await sendMsg("Already handled (no action needed): " +
+      res.already.map((a) => `${a.name} — ${a.status}`).join(", "));
   if (res.not_found && res.not_found.length)
     await sendMsg("Not found (not pending / unknown name): " + res.not_found.join(", "));
 }
