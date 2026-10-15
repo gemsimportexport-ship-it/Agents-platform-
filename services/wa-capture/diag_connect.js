@@ -38,18 +38,26 @@ async function start() {
     if (qr) { log('Scan this QR:'); qrcode.generate(qr, { small: true }); }
     if (connection) log('connection =', connection);
     if (connection === 'open') {
-      log('OPEN — now calling groupFetchAllParticipating() ONCE (the first heavy step the real service does). No add/send.');
+      log('OPEN — fetch + ONE add on a number ALREADY in the community (expect 409, no real change). Testing if the add call triggers 401.');
       (async () => {
         try {
-          const t0 = Date.now();
           const groups = await sock.groupFetchAllParticipating();
-          log(`groupFetchAllParticipating OK — ${Object.keys(groups).length} groups in ${Date.now() - t0}ms. Watching 60s for a 401...`);
+          log(`groupFetchAllParticipating OK — ${Object.keys(groups).length} groups.`);
+        } catch (e) { log('groupFetchAllParticipating FAILED:', e.message); }
+        // wait a few seconds so the fetch fully settles, then do ONE add
+        await new Promise((r) => setTimeout(r, 4000));
+        const GROUP = '120363153911353574@g.us';
+        const JID = '919893505601@s.whatsapp.net';   // already in community => 409 no-op
+        try {
+          log(`calling groupParticipantsUpdate ADD ${JID} on ${GROUP} ...`);
+          const resp = await sock.groupParticipantsUpdate(GROUP, [JID], 'add');
+          log('ADD returned:', JSON.stringify(resp), '— watching for a 401 now...');
         } catch (e) {
-          log('groupFetchAllParticipating FAILED:', e.message);
+          log('ADD threw:', e.message);
         }
       })();
       let n = 0;
-      const t = setInterval(() => { n += 5; log(`still connected after ${n}s (fetch done, nothing else sent)`); if (n >= 60) { clearInterval(t); log('60s after fetch, still connected — groupFetch is NOT the 401 trigger.'); } }, 5000);
+      const t = setInterval(() => { n += 5; log(`still connected after ${n}s`); if (n >= 60) { clearInterval(t); log('60s elapsed, still connected — the ADD call is NOT the 401 trigger either.'); } }, 5000);
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
