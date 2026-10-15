@@ -29,7 +29,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUTH_DIR = path.join(__dirname, 'auth_diag');
 const GROUP = '120363153911353574@g.us';
 const JID = '919893505601@s.whatsapp.net';   // already in community => 409 no-op
-const MAX_ADDS = 3;
+const MAX_ADDS = 1;
 const log = (...a) => console.log(new Date().toISOString(), '[diag]', ...a);
 
 let addCount = 0;
@@ -74,11 +74,22 @@ async function start() {
 
     if (connection === 'close') {
       if (timer) { clearInterval(timer); timer = null; }
-      const code = lastDisconnect?.error?.output?.statusCode;
-      log(`[conn#${myConn}] CLOSE code = ${code}` + (code === DisconnectReason.loggedOut ? ' (401) — reconnecting anyway, keeping auth' : ' — reconnecting'));
+      const err = lastDisconnect?.error;
+      const code = err?.output?.statusCode;
+      log(`[conn#${myConn}] CLOSE code = ${code}`);
+      // Dump the FULL error so the exact 401 reason WhatsApp sends is visible
+      // (device_removed / conflict / bad-request etc.) — the thing we have been
+      // guessing at. This is the field that names the real cause.
+      try {
+        const payload = err && err.output ? err.output.payload : null;
+        log(`[conn#${myConn}] payload =`, JSON.stringify(payload));
+        log(`[conn#${myConn}] err.message =`, err ? err.message : '(none)');
+        log(`[conn#${myConn}] err.data =`, JSON.stringify(err ? err.data : null));
+      } catch (e) { log('err dump failed:', e.message); }
       try { sock.ev.removeAllListeners(); sock.end?.(); } catch {}
-      if (addCount < MAX_ADDS + 1) setTimeout(start, 4000);
-      else log('reached attempt ceiling — stopping.');
+      // ONE reconnect only, so we do not storm the account with rescans.
+      if (myConn < 2 && code !== DisconnectReason.loggedOut) setTimeout(start, 4000);
+      else log('stopping (either logged out, or already retried once) — not re-storming.');
     }
   });
 }
