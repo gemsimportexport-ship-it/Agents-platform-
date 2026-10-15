@@ -1,17 +1,23 @@
 /**
- * diag_connect.js — bare-minimum Baileys connect test.
+ * diag_connect.js — isolate the add->401 behaviour on the Community add group.
  *
- * PURPOSE: prove whether the 515 -> 401 logout right after a QR scan is caused by
- * OUR code (add/send/presence) or by the WhatsApp account itself. This script does
- * NOTHING after connecting: no group fetch, no add, no send, no presence, no
- * command drainer. It just connects and logs every connection.update.
+ * Confirmed so far (via earlier runs):
+ *  - idle connect: 60s stable, no 401  -> account healthy
+ *  - + groupFetchAllParticipating: 60s stable -> fetch safe
+ *  - + ONE groupParticipantsUpdate add: 401 ~360ms after the add returns 409
  *
- * If THIS still gets 401 within seconds of connecting, the logout is server-side
- * (account flagged / device-link rejected) — our wa-capture code cannot be the
- * cause, because this script runs none of it.
+ * THIS version tests the next question: is that 401 a HARD logout, or a TRANSIENT
+ * drop the session recovers from on reconnect? It:
+ *   - reconnects on EVERY close (including 401), WITHOUT wiping auth
+ *   - does exactly ONE add per successful connection, on a number already in the
+ *     group (expect 409 no-op), up to MAX_ADDS total
+ *   - clears its per-connection timer on close (no orphan "still connected" lies)
+ * If each reconnect succeeds and a later add also returns 409, the 401 is
+ * transient => real fix is "treat this 401 as reconnect, keep auth". If the
+ * reconnect itself starts failing (408/401 loop with no open), it is a real
+ * logout => the add addressing (phone JID vs LID) is wrong.
  *
- * Uses a SEPARATE auth dir (./auth_diag) so it never touches the real session.
- * Run:  node diag_connect.js       (scan the QR, then just watch)
+ * Separate auth dir (auth_diag); never touches the real session.
  */
 import { makeWASocket, useMultiFileAuthState, DisconnectReason } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
@@ -21,9 +27,17 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUTH_DIR = path.join(__dirname, 'auth_diag');
+const GROUP = '120363153911353574@g.us';
+const JID = '919893505601@s.whatsapp.net';   // already in community => 409 no-op
+const MAX_ADDS = 3;
 const log = (...a) => console.log(new Date().toISOString(), '[diag]', ...a);
 
+let addCount = 0;
+let connCount = 0;
+
 async function start() {
+  connCount++;
+  const myConn = connCount;
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   const sock = makeWASocket({
     auth: state,
@@ -31,43 +45,40 @@ async function start() {
     printQRInTerminal: false,
     syncFullHistory: false,
     markOnlineOnConnect: false,
-    // FIX under test: stop retry-requests on Bad MAC (the 440/401 trigger).
-    maxMsgRetryCount: 0,
-    retryRequestDelayMs: 2000,
   });
+  let timer = null;
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', (u) => {
     const { connection, lastDisconnect, qr } = u;
     if (qr) { log('Scan this QR:'); qrcode.generate(qr, { small: true }); }
-    if (connection) log('connection =', connection);
+    if (connection) log(`[conn#${myConn}] connection =`, connection);
+
     if (connection === 'open') {
-      log('OPEN — fetch + ONE add on a number ALREADY in the community (expect 409, no real change). Testing if the add call triggers 401.');
       (async () => {
+        try { await sock.groupFetchAllParticipating(); } catch {}
+        await new Promise((r) => setTimeout(r, 3000));
+        if (addCount >= MAX_ADDS) { log(`done — ${MAX_ADDS} adds attempted across reconnects. If each returned 409 and the session kept recovering, the 401 is TRANSIENT.`); return; }
+        addCount++;
+        log(`[conn#${myConn}] ADD attempt #${addCount} -> ${JID} on ${GROUP}`);
         try {
-          const groups = await sock.groupFetchAllParticipating();
-          log(`groupFetchAllParticipating OK — ${Object.keys(groups).length} groups.`);
-        } catch (e) { log('groupFetchAllParticipating FAILED:', e.message); }
-        // wait a few seconds so the fetch fully settles, then do ONE add
-        await new Promise((r) => setTimeout(r, 4000));
-        const GROUP = '120363153911353574@g.us';
-        const JID = '919893505601@s.whatsapp.net';   // already in community => 409 no-op
-        try {
-          log(`calling groupParticipantsUpdate ADD ${JID} on ${GROUP} ...`);
           const resp = await sock.groupParticipantsUpdate(GROUP, [JID], 'add');
-          log('ADD returned:', JSON.stringify(resp), '— watching for a 401 now...');
+          const st = resp && resp[0] ? resp[0].status : '?';
+          log(`[conn#${myConn}] ADD #${addCount} returned status=${st}. Watching this connection...`);
         } catch (e) {
-          log('ADD threw:', e.message);
+          log(`[conn#${myConn}] ADD #${addCount} threw:`, e.message);
         }
       })();
       let n = 0;
-      const t = setInterval(() => { n += 5; log(`still connected after ${n}s`); if (n >= 60) { clearInterval(t); log('60s elapsed, still connected — the ADD call is NOT the 401 trigger either.'); } }, 5000);
+      timer = setInterval(() => { n += 5; log(`[conn#${myConn}] alive ${n}s`); }, 5000);
     }
+
     if (connection === 'close') {
+      if (timer) { clearInterval(timer); timer = null; }
       const code = lastDisconnect?.error?.output?.statusCode;
-      const loggedOut = code === DisconnectReason.loggedOut;
-      log('CLOSE code =', code, loggedOut ? '(401 LOGGED OUT — server-side, NOT our code)' : '(reconnecting)');
-      if (!loggedOut) setTimeout(start, 3000);
-      else log('Account rejected this bare connection. The logout is NOT caused by wa-capture logic.');
+      log(`[conn#${myConn}] CLOSE code = ${code}` + (code === DisconnectReason.loggedOut ? ' (401) — reconnecting anyway, keeping auth' : ' — reconnecting'));
+      try { sock.ev.removeAllListeners(); sock.end?.(); } catch {}
+      if (addCount < MAX_ADDS + 1) setTimeout(start, 4000);
+      else log('reached attempt ceiling — stopping.');
     }
   });
 }
