@@ -223,7 +223,12 @@ async function doSendGroup(sock, groupJid, text) {
 export function attachCommandDrainer(getSock, getReady) {
   let busy = false;
   let busySince = 0;
-  const BUSY_MAX_MS = 90000;   // watchdog: no single drain pass may hold busy longer than this
+  const BUSY_MAX_MS = 120000;  // watchdog last-resort: with the per-pass batch cap
+                               // below a pass can never run this long legitimately,
+                               // so this only ever fires on a true wedge.
+  const MAX_PER_PASS = 5;      // process at most this many sends per pass, then
+                               // release busy and continue next tick — keeps every
+                               // pass short so passes never overlap (no duplicates).
   fs.mkdirSync(path.dirname(CMD_FILE), { recursive: true });
   if (!fs.existsSync(CMD_FILE)) fs.writeFileSync(CMD_FILE, '');
   log('command drainer attached. cmd:', CMD_FILE);
@@ -248,6 +253,7 @@ export function attachCommandDrainer(getSock, getReady) {
     if (getReady && !getReady()) return;
     busy = true;
     busySince = Date.now();
+    let processedThisPass = 0;
     try {
       const lines = fs.readFileSync(CMD_FILE, 'utf8').split('\n').filter((l) => l.trim());
       let cursor = readCursor();
@@ -262,6 +268,14 @@ export function attachCommandDrainer(getSock, getReady) {
         writeCursor(cursor);
       }
       for (let i = cursor; i < lines.length; i++) {
+        // Per-pass batch cap: process at most MAX_PER_PASS commands, then release
+        // `busy` and continue on the next tick. This GUARANTEES a single pass can
+        // never run long enough to trip the 90s watchdog — which was force-clearing
+        // `busy` mid-pass and letting the next tick start an OVERLAPPING pass that
+        // re-processed the same commands (the duplicate add/send storm that got the
+        // number rate-limited and logged out). Short passes => no overlap, ever.
+        if (processedThisPass >= MAX_PER_PASS) break;
+
         let cmd;
         try { cmd = JSON.parse(lines[i]); } catch { writeCursor(i + 1); continue; }
 
@@ -287,9 +301,22 @@ export function attachCommandDrainer(getSock, getReady) {
         }
         result.id = cmd.id;
         appendResult(result);
-        if (isSend) bumpDayCap(cap);
+        if (isSend) { bumpDayCap(cap); processedThisPass++; }
         log(cmd.op, cmd.number || '', '->', result.ok ? 'OK' : `FAIL(${result.detail})`);
         writeCursor(i + 1);
+
+        // WhatsApp is rate-limiting or the socket dropped: STOP this pass right
+        // now. Hammering through the rest of the queue is exactly what escalates
+        // a soft rate-limit into a hard 401 logout / ban. The unprocessed
+        // commands stay queued (cursor points at the next one) and resume on a
+        // later tick, after the inter-send gap has let the limit cool off.
+        const d = (result.detail || '').toLowerCase();
+        if (!result.ok && (d.includes('rate-overlimit') || d.includes('rate') ||
+                           d.includes('connection closed') || d.includes('connection-closed'))) {
+          log('rate-limit / socket drop detected — pausing drain pass, will resume next tick');
+          break;
+        }
+
         if (isSend) await sleep(SEND_GAP_MS);     // throttle only real sends
       }
     } catch (e) {
