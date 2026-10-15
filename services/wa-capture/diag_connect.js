@@ -31,6 +31,9 @@ async function start() {
     printQRInTerminal: false,
     syncFullHistory: false,
     markOnlineOnConnect: false,
+    // FIX under test: stop retry-requests on Bad MAC (the 440/401 trigger).
+    maxMsgRetryCount: 0,
+    retryRequestDelayMs: 2000,
   });
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', (u) => {

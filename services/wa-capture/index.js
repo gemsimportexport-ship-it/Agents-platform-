@@ -143,6 +143,17 @@ async function start() {
     // conflicting active session and kicks it with a 401 loggedOut — the exact
     // "add OK -> 28ms later 401" pattern seen in the logs. Stay a silent device.
     markOnlineOnConnect: false,
+    // ROOT CAUSE of the 440/401 logout (confirmed by diag_connect.js + Baileys
+    // issue #2234): big Community groups deliver encrypted messages this linked
+    // device cannot decrypt ("Bad MAC"). On EACH failure Baileys sends a
+    // retry-request (sendRetryRequest -> sendPeerDataOperationMessage, an
+    // OUTBOUND write). That storm of retries is what WhatsApp kicks the session
+    // for (440 connection-replaced / 401). We don't need to read those group
+    // messages at all (we only watch BANK RECEIPTS + send adds), so disable the
+    // retry entirely: maxMsgRetryCount:0 means a Bad MAC is dropped silently
+    // instead of triggering an outbound retry-request.
+    maxMsgRetryCount: 0,
+    retryRequestDelayMs: 2000,
   });
 
   sock.ev.on('creds.update', saveCreds);
