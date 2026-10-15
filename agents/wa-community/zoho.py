@@ -120,6 +120,9 @@ class ZohoClient:
 # --- number extraction -----------------------------------------------------
 _BRACKET_NUM_RE = re.compile(r"\(([^)]*\d[^)]*)\)")   # content of () that contains a digit
 _DIGITS_RE = re.compile(r"\d+")
+# a phone-like run anywhere in the name: optional +, then 10-13 digits that may
+# be split by spaces/dashes (e.g. "9893505601", "+91 98933 33071", "0989-333-3071").
+_NAME_NUM_RE = re.compile(r"(\+?\d[\d\s\-]{8,16}\d)")
 
 
 def _digits(s):
@@ -165,6 +168,12 @@ def extract_number(display_name, phone_field, mobile_field, country_code="91"):
         norm = normalize_mobile(raw, country_code)
         if norm:
             return norm, "phone_field"
+    # last resort: a phone-like run anywhere in the display name
+    # (e.g. "Vivek (Sawalgarh) 9893505601" — number typed into the name, no brackets)
+    for cand in _NAME_NUM_RE.findall(display_name or ""):
+        norm = normalize_mobile(cand, country_code)
+        if norm:
+            return norm, "display_name"
     return None, "none"
 
 
