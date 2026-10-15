@@ -38,9 +38,18 @@ async function start() {
     if (qr) { log('Scan this QR:'); qrcode.generate(qr, { small: true }); }
     if (connection) log('connection =', connection);
     if (connection === 'open') {
-      log('OPEN — doing NOTHING. Watching for 60s. If no 401 appears, our code is the cause.');
+      log('OPEN — now calling groupFetchAllParticipating() ONCE (the first heavy step the real service does). No add/send.');
+      (async () => {
+        try {
+          const t0 = Date.now();
+          const groups = await sock.groupFetchAllParticipating();
+          log(`groupFetchAllParticipating OK — ${Object.keys(groups).length} groups in ${Date.now() - t0}ms. Watching 60s for a 401...`);
+        } catch (e) {
+          log('groupFetchAllParticipating FAILED:', e.message);
+        }
+      })();
       let n = 0;
-      const t = setInterval(() => { n += 5; log(`still connected after ${n}s (no command sent)`); if (n >= 60) { clearInterval(t); log('60s elapsed, still connected — session is HEALTHY, logout was our code.'); } }, 5000);
+      const t = setInterval(() => { n += 5; log(`still connected after ${n}s (fetch done, nothing else sent)`); if (n >= 60) { clearInterval(t); log('60s after fetch, still connected — groupFetch is NOT the 401 trigger.'); } }, 5000);
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
