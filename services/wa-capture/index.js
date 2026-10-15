@@ -137,6 +137,12 @@ async function start() {
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
     syncFullHistory: false,
+    // Linked device must NOT announce presence as if it were a primary phone.
+    // With the default (true) Baileys sends an active-presence update on connect;
+    // on a frequently-reconnecting linked device WhatsApp treats that as a
+    // conflicting active session and kicks it with a 401 loggedOut — the exact
+    // "add OK -> 28ms later 401" pattern seen in the logs. Stay a silent device.
+    markOnlineOnConnect: false,
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -177,7 +183,13 @@ async function start() {
       const loggedOut = code === DisconnectReason.loggedOut;
       log('connection closed', code, loggedOut ? '(logged out — delete auth/ and re-scan)' : '(reconnecting)');
       try { sock.ev.removeAllListeners(); sock.end?.(); } catch {}
-      if (!loggedOut) {
+      if (loggedOut) {
+        // The stored credential has been invalidated by WhatsApp. Leaving it on
+        // disk makes the NEXT start reload a dead cred and 401 again immediately —
+        // the infinite 401 loop seen when the service auto-restarts. Clear it so
+        // the next start presents a fresh QR instead of reusing dead auth.
+        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); log('auth dir cleared after logout — next start will need a QR scan'); } catch (e) { log('auth clear failed:', e.message); }
+      } else {
         backoff = Math.min(backoff * 1.5, 30000);   // grow the gap, cap at 30s
         setTimeout(startGuarded, backoff);           // guarded => never overlapping sockets
       }
