@@ -40,9 +40,11 @@
     "bank-receipts": {
       "type": "service",
       "nssm_service": "agents-wa-capture",
+      "hold": true,
+      "hold_reason": "User put bank-receipts ON HOLD 2026-10-16 (not working as expected); will resume later. Supervisor does not monitor or escalate it while hold=true. NOTE: this does NOT stop the agents-wa-capture Windows service (which also does payment-image capture); to resume monitoring set hold=false.",
       "auto_recover": true,
       "stale_log_mins": 0,
-      "_comment": "bank-receipts is NOT a standalone NSSM service on the VPS — its WhatsApp capture + Zoho pipeline runs inside agents-wa-capture. So we map it to that service. The bank-receipts.log is still scanned for pipeline errors; a restart reconnects the capture process and NEVER touches EMERGENCY_STOP/config.",
+      "_comment": "bank-receipts is NOT a standalone NSSM service on the VPS — its WhatsApp capture + Zoho pipeline runs inside agents-wa-capture. A restart reconnects the capture process and NEVER touches EMERGENCY_STOP/config.",
       "max_restarts_per_hour": 2,
       "no_restart_on": ["LOGGED_OUT", "RATE_LIMIT"]
     },

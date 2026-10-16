@@ -214,6 +214,15 @@ def sweep():
 
     for name, reg_entry in registry.items():
         acfg = merged_agent_cfg(cfg, name, reg_entry)
+        if acfg.get("hold"):
+            # Agent intentionally put ON HOLD by the user: do not probe, do not
+            # escalate. Close any still-open incidents so they stop nagging.
+            for inc in ledger.open_incidents():
+                if inc["agent"] == name:
+                    ledger.mark_resolved(inc, "agent put ON HOLD by user; monitoring paused")
+            _log.info("[%s] ON HOLD (%s) — monitoring paused", name,
+                      acfg.get("hold_reason", "no reason given"))
+            continue
         p = health.probe(name, acfg, rules)
         if p["healthy"]:
             handle_healthy(name, p)
