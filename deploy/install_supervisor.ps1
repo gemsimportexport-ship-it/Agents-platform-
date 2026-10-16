@@ -1,6 +1,6 @@
 # install_supervisor.ps1 - register the Supervisor (Manager) Agent as an NSSM service.
 # ASCII only (em-dashes/smart quotes corrupt the PowerShell parser on the VPS).
-# Run as Administrator from the repo root:  C:\agents\agents-platform
+# Run as Administrator from the repo root:  C:\agents
 #
 # What it does:
 #   - registers service "agents-supervisor" running the venv python on
@@ -14,7 +14,18 @@
 
 $ErrorActionPreference = "Stop"
 
-$Root   = (Resolve-Path "$PSScriptRoot\..").Path            # C:\agents\agents-platform
+# --- must run elevated: nssm install/set/start all require Administrator ---
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Host ""
+    Write-Host "ERROR: this installer must run as Administrator." -ForegroundColor Red
+    Write-Host "Close this window, right-click PowerShell -> 'Run as administrator', then:" -ForegroundColor Yellow
+    Write-Host "  cd C:\agents" -ForegroundColor Yellow
+    Write-Host "  powershell -ExecutionPolicy Bypass -File .\deploy\install_supervisor.ps1" -ForegroundColor Yellow
+    exit 1
+}
+
+$Root   = (Resolve-Path "$PSScriptRoot\..").Path            # repo root (C:\agents on the VPS)
 $Py     = Join-Path $Root ".venv\Scripts\python.exe"
 $Script = Join-Path $Root "services\supervisor\run.py"
 $Svc    = "agents-supervisor"
@@ -33,12 +44,17 @@ try { $Certifi = (& $Py -c "import certifi; print(certifi.where())").Trim() } ca
 $Nssm = (Get-Command nssm -ErrorAction SilentlyContinue).Source
 if (-not $Nssm) { $Nssm = "nssm" }
 
-# remove any prior install so this is idempotent
-& $Nssm status $Svc 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
+# remove any prior install so this is idempotent.
+# Use sc.exe query for the existence check (clean exit code, no scary stderr);
+# nssm status writes "Can't open service!" to stderr which, under
+# ErrorActionPreference=Stop, can abort the script - so we avoid it here.
+$exists = $false
+cmd /c "sc query $Svc >nul 2>&1"
+if ($LASTEXITCODE -eq 0) { $exists = $true }
+if ($exists) {
     Write-Host "Existing $Svc found - stopping and removing for a clean reinstall."
-    & $Nssm stop $Svc 2>$null | Out-Null
-    & $Nssm remove $Svc confirm 2>$null | Out-Null
+    cmd /c "`"$Nssm`" stop $Svc >nul 2>&1"
+    cmd /c "`"$Nssm`" remove $Svc confirm >nul 2>&1"
     Start-Sleep -Seconds 2
 }
 
@@ -61,8 +77,9 @@ if ($Certifi -ne "") { $envLines += "SSL_CERT_FILE=$Certifi" }
 & $Nssm set $Svc AppEnvironmentExtra ($envLines -join "`n")
 
 Write-Host "Starting $Svc ..."
-& $Nssm start $Svc
+cmd /c "`"$Nssm`" start $Svc >nul 2>&1"
 Start-Sleep -Seconds 3
-& $Nssm status $Svc
+cmd /c "sc query $Svc"
 Write-Host ""
-Write-Host "Done. Tail the log with:  Get-Content '$Log' -Tail 40 -Wait"
+Write-Host "If STATE shows RUNNING, the Supervisor is live."
+Write-Host "Tail the log with:  Get-Content '$Log' -Tail 40 -Wait"
