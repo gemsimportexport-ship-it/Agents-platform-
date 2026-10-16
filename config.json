@@ -8,8 +8,8 @@
       "_comment": "Direct-Telegram destinations: group name -> chat id. cp-auto-update -> GNG BROADCAST group (shop-demand/bank-receipts error alerts). cp-auto-update-tg -> the real CP AUTO UPDATE group (the cost-price report). agents-manager-report -> the dedicated AGENTS MANAGER REPORT group for ALL Supervisor messages.",
       "cp-auto-update": "-5290472383",
       "cp-auto-update-tg": "-1004422536689",
-      "_comment_manager": "REPLACE the value below with the real AGENTS MANAGER REPORT group chat id (a negative number like -100XXXXXXXXXX). Until it is set, Supervisor messages fall back to the default TELEGRAM_CHAT_ID.",
-      "agents-manager-report": "PASTE_CHAT_ID_HERE"
+      "_comment_manager": "AGENTS MANAGER REPORT group - all Supervisor + digest messages go here. The bot must be a MEMBER of this group (admin recommended) or sends fail with 'chat not found'.",
+      "agents-manager-report": "-1003968510013"
     }
   },
   "watchdog": {
