@@ -116,10 +116,11 @@ def main():
         print(report)
         return
     try:
-        from shared import config
-        group = config.get("notifications", "group", default="cp-auto-update")
+        import json
+        scfg = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+        group = scfg.get("escalation_group", "agents-manager-report")
         notify.send(report, group=group)
-        _log.info("weekly digest sent (%d chars)", len(report))
+        _log.info("weekly digest sent to %s (%d chars)", group, len(report))
     except Exception as e:  # noqa: BLE001
         _log.warning("digest send failed (non-fatal): %s", e)
         print(report)

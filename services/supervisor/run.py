@@ -34,6 +34,7 @@ from shared import log, notify  # noqa: E402
 import health  # noqa: E402
 import recovery  # noqa: E402
 import ledger  # noqa: E402
+import messages  # noqa: E402  plain-language Telegram report builder
 
 _log = log.get_logger("supervisor")
 
@@ -92,32 +93,6 @@ def _notify(text, group):
         _log.warning("escalation notify failed (non-fatal): %s", e)
 
 
-def _escalation_text(agent, inc, plan, extra=""):
-    acts = "; ".join(f"{a['action']} -> {a['result']}" for a in inc.get("actions", [])) or "none yet"
-    return (
-        f"[SUPERVISOR ESCALATION] agent '{agent}' needs you\n"
-        f"- Problem: {inc['cause']} ({inc['severity']})\n"
-        f"- What: {inc['detail']}\n"
-        f"- Why / likely root cause: {plan.get('human_note', 'see log')}\n"
-        f"- Tried automatically: {acts}\n"
-        f"- Action required from you: {_action_required(inc['cause'])}\n"
-        f"{extra}".strip()
-    )
-
-
-def _action_required(cause):
-    m = {
-        "LOGGED_OUT": "Re-scan the Baileys QR from the service's PNG after advancing wa_commands.cursor past pending adds.",
-        "RATE_LIMIT": "Leave the WhatsApp account idle 48h+; do NOT re-link or retry.",
-        "ADD_TIMEOUT": "Check agents-wa-capture: confirm it is linked and the drainer is not wedged. If the account is intentionally resting, keep adds paused and this can be ignored.",
-        "ZOHO_AUTH": "Refresh the Zoho token (or switch Self Client -> Server-based app if writes 57).",
-        "SERVICE_MISSING": "Re-register the NSSM service.",
-        "SSL_CERT": "Install certifi + set SSL_CERT_FILE (machine).",
-        "SPAWN_PY3": "Patch the code to spawn the venv python.exe, not python3.",
-    }
-    return m.get(cause, "Review the agent and confirm it is working again; this incident stays OPEN until you do.")
-
-
 def handle_unhealthy(cfg, agent, acfg, probe):
     cause = probe["cause"]
     known = ledger.knowledge_for(agent, cause)
@@ -132,7 +107,8 @@ def handle_unhealthy(cfg, agent, acfg, probe):
         if inc.get("status") != "escalated":
             ledger.mark_escalated(inc)
             ledger.learn(agent, cause, resolved=False)
-            _notify(_escalation_text(agent, inc, plan), cfg.get("escalation_group"))
+            _notify(messages.alert(agent, inc, [], resolved=False),
+                    cfg.get("escalation_group"))
         return inc
 
     if plan["strategy"] == "restart":
@@ -142,13 +118,15 @@ def handle_unhealthy(cfg, agent, acfg, probe):
             ledger.mark_resolved(inc, "service restarted and RUNNING")
             ledger.learn(agent, cause, worked_action="nssm restart",
                          resolved=True)
-            _notify(f"[OK] Supervisor auto-recovered '{agent}': {cause} - {msg}",
+            _notify(messages.alert(agent, inc, ["I restarted the service and it is running again."],
+                                   resolved=True),
                     cfg.get("escalation_group"))
         elif exhausted:
             ledger.mark_escalated(inc)
             ledger.learn(agent, cause, resolved=False)
-            _notify(_escalation_text(agent, inc, plan,
-                    extra="- Auto-restart cap reached - not retrying."),
+            _notify(messages.alert(agent, inc,
+                    ["I tried restarting it several times but it keeps failing, so I stopped retrying."],
+                    resolved=False),
                     cfg.get("escalation_group"))
         # else: not exhausted, will retry next sweep
         return inc
@@ -159,24 +137,34 @@ def handle_unhealthy(cfg, agent, acfg, probe):
         if ok:
             ledger.mark_resolved(inc, "scheduled job re-ran successfully")
             ledger.learn(agent, cause, worked_action="rerun job", resolved=True)
-            _notify(f"[OK] Supervisor re-ran '{agent}' successfully after {cause}.",
+            _notify(messages.alert(agent, inc, ["I ran the job again and it finished successfully."],
+                                   resolved=True),
                     cfg.get("escalation_group"))
         else:
             ledger.mark_escalated(inc)
             ledger.learn(agent, cause, resolved=False)
-            _notify(_escalation_text(agent, inc, plan), cfg.get("escalation_group"))
+            _notify(messages.alert(agent, inc, ["I tried running the job again but it failed."],
+                                   resolved=False),
+                    cfg.get("escalation_group"))
         return inc
 
     return inc
 
 
-def handle_healthy(agent, probe):
+def handle_healthy(agent, probe, cfg=None):
     """Close any open incidents for an agent that is now healthy + record the win."""
     for inc in ledger.open_incidents():
         if inc["agent"] == agent:
+            was_escalated = inc.get("status") == "escalated"
             ledger.mark_resolved(inc, "agent healthy again on a later sweep")
             ledger.learn(agent, inc["cause"], resolved=True)
             _log.info("[%s] incident %s auto-resolved (healthy again)", agent, inc["id"])
+            # If we had bothered the user about it, tell them the good news too.
+            if was_escalated and cfg is not None:
+                _notify(messages.alert(agent, inc,
+                        ["It recovered on its own and is back to normal."],
+                        resolved=True, headline="Good news - a problem cleared up"),
+                        cfg.get("escalation_group"))
 
 
 def follow_up(cfg):
@@ -195,12 +183,7 @@ def follow_up(cfg):
             last_epoch = 0
         if now - last_epoch >= interval:
             ledger.mark_followup(inc)
-            _notify(
-                f"[FOLLOW-UP] '{inc['agent']}' incident {inc['id']} ({inc['cause']}) is STILL OPEN "
-                f"since {inc['opened_at']}.\n- {inc['detail']}\n"
-                f"- Action still required: {_action_required(inc['cause'])}\n"
-                f"This stays open until the agent is confirmed working.",
-                cfg.get("escalation_group"))
+            _notify(messages.followup(inc["agent"], inc), cfg.get("escalation_group"))
 
 
 def sweep():
@@ -225,7 +208,7 @@ def sweep():
             continue
         p = health.probe(name, acfg, rules)
         if p["healthy"]:
-            handle_healthy(name, p)
+            handle_healthy(name, p, cfg)
             _log.info("[%s] ok: %s", name, p["detail"])
         else:
             handle_unhealthy(cfg, name, acfg, p)

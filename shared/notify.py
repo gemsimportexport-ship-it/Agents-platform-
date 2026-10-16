@@ -36,8 +36,15 @@ def _resolve_chat_id(group):
     then the single TELEGRAM_CHAT_ID env var as the default destination.
     """
     mapped = config.get("notifications", "telegram_chat_ids", group, default=None)
+    # A valid Telegram chat id is numeric (groups are negative, e.g. -100123...).
+    # Ignore an unset/placeholder value (e.g. "PASTE_CHAT_ID_HERE") so delivery
+    # falls back to TELEGRAM_CHAT_ID instead of trying to post to a bad id.
     if mapped:
-        return str(mapped)
+        s = str(mapped).strip()
+        if s.lstrip("-").isdigit():
+            return s
+        _log.warning("chat id for group '%s' is not numeric (%r); using TELEGRAM_CHAT_ID fallback",
+                     group, s)
     return config.env("TELEGRAM_CHAT_ID", default=None)
 
 

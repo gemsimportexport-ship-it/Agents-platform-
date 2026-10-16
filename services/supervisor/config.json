@@ -4,8 +4,8 @@
   "sample_secs": 60,
   "_comment_sample": "How often the main supervise loop runs one full sweep.",
 
-  "escalation_group": "cp-auto-update",
-  "_comment_escalation": "shared.notify group name for escalations (resolves to a Telegram chat id via config.json notifications.telegram_chat_ids).",
+  "escalation_group": "agents-manager-report",
+  "_comment_escalation": "shared.notify group name for ALL supervisor + digest messages. Resolves to a Telegram chat id via config.json notifications.telegram_chat_ids.agents-manager-report. This is the dedicated AGENTS MANAGER REPORT group.",
 
   "working_hours": {
     "tz": "Asia/Kolkata",

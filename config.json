@@ -5,9 +5,11 @@
     "router_url": null,
     "group": "cp-auto-update",
     "telegram_chat_ids": {
-      "_comment": "Direct-Telegram destinations: group name -> chat id. cp-auto-update -> GNG BROADCAST group (shop-demand/bank-receipts error alerts). cp-auto-update-tg -> the real CP AUTO UPDATE group (the cost-price report).",
+      "_comment": "Direct-Telegram destinations: group name -> chat id. cp-auto-update -> GNG BROADCAST group (shop-demand/bank-receipts error alerts). cp-auto-update-tg -> the real CP AUTO UPDATE group (the cost-price report). agents-manager-report -> the dedicated AGENTS MANAGER REPORT group for ALL Supervisor messages.",
       "cp-auto-update": "-5290472383",
-      "cp-auto-update-tg": "-1004422536689"
+      "cp-auto-update-tg": "-1004422536689",
+      "_comment_manager": "REPLACE the value below with the real AGENTS MANAGER REPORT group chat id (a negative number like -100XXXXXXXXXX). Until it is set, Supervisor messages fall back to the default TELEGRAM_CHAT_ID.",
+      "agents-manager-report": "PASTE_CHAT_ID_HERE"
     }
   },
   "watchdog": {
