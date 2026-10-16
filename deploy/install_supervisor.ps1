@@ -83,3 +83,24 @@ cmd /c "sc query $Svc"
 Write-Host ""
 Write-Host "If STATE shows RUNNING, the Supervisor is live."
 Write-Host "Tail the log with:  Get-Content '$Log' -Tail 40 -Wait"
+
+# --- weekly improvement-suggestions digest (Scheduled Task, fire-and-exit) ---
+# Runs digest.py every Monday 09:30 local time; sends the report to Telegram.
+$Digest = Join-Path $Root "services\supervisor\digest.py"
+$TaskName = "agents-supervisor-digest"
+if (Test-Path $Digest) {
+    Write-Host ""
+    Write-Host "Registering weekly digest task '$TaskName' (Mon 09:30) ..."
+    $action  = New-ScheduledTaskAction -Execute $Py -Argument "`"$Digest`"" -WorkingDirectory $Root
+    $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At 9:30am
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest
+    try {
+        Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
+            -Principal $principal -Description "Weekly Zoho-agent improvement suggestions digest" -Force | Out-Null
+        Write-Host "Digest task registered. Test it now with:"
+        Write-Host "  & '$Py' '$Digest' --print"
+    } catch {
+        Write-Host "WARN: could not register the digest task: $_" -ForegroundColor Yellow
+        Write-Host "You can still run it manually: & '$Py' '$Digest'"
+    }
+}
