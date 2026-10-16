@@ -25,7 +25,9 @@
     "stale_log_mins": 0,
     "_comment_stale": "0 = do not use log-mtime staleness for this agent. >0 = if the agent's log file has not changed in this many minutes WHILE it is supposed to be active, treat as stuck.",
     "follow_up_mins": 30,
-    "_comment_followup": "During working hours, re-ping about an unresolved OPEN incident every N minutes."
+    "_comment_followup": "During working hours, re-ping about an unresolved OPEN incident every N minutes.",
+    "self_healing_causes": ["ADD_TIMEOUT", "SCHED_STALE"],
+    "_comment_selfhealing": "Causes the owning agent retries ITSELF every run, so a re-ping adds no information. The Supervisor escalates such a cause ONCE, then STAYS QUIET (no 30-min follow-up). It speaks again only if the cause changes to something new, or when it clears (recovery good-news message). wa-community's ADD_TIMEOUT belongs here: the agent leaves the customer 'pending' and re-attempts on the next run on its own, so repeated reminders are pure noise."
   },
 
   "agents": {
@@ -44,7 +46,7 @@
       "hold_reason": "User put bank-receipts ON HOLD 2026-10-16 (not working as expected); will resume later. Supervisor does not monitor or escalate it while hold=true. NOTE: this does NOT stop the agents-wa-capture Windows service (which also does payment-image capture); to resume monitoring set hold=false.",
       "auto_recover": true,
       "stale_log_mins": 0,
-      "_comment": "bank-receipts is NOT a standalone NSSM service on the VPS — its WhatsApp capture + Zoho pipeline runs inside agents-wa-capture. A restart reconnects the capture process and NEVER touches EMERGENCY_STOP/config.",
+      "_comment": "bank-receipts is NOT a standalone NSSM service on the VPS - its WhatsApp capture + Zoho pipeline runs inside agents-wa-capture. A restart reconnects the capture process and NEVER touches EMERGENCY_STOP/config.",
       "max_restarts_per_hour": 2,
       "no_restart_on": ["LOGGED_OUT", "RATE_LIMIT"]
     },
@@ -53,7 +55,7 @@
       "nssm_service": "agents-wa-capture",
       "auto_recover": true,
       "stale_log_mins": 0,
-      "_comment": "Baileys WhatsApp capture (Node). KNOWN failure modes detected from log: 401 logout, drain watchdog wedge ('busy stuck'), rate-overlimit, and the ADD_TIMEOUT symptom (every auto-add times out while the process shows Running = dead/wedged in-process drainer). A 401 LOGOUT needs a human QR re-scan — the Supervisor must NOT auto-restart a logged-out session (that re-triggers pending adds and escalates toward a ban). It escalates for human re-link instead.",
+      "_comment": "Baileys WhatsApp capture (Node). KNOWN failure modes detected from log: 401 logout, drain watchdog wedge ('busy stuck'), rate-overlimit, and the ADD_TIMEOUT symptom (every auto-add times out while the process shows Running = dead/wedged in-process drainer). A 401 LOGOUT needs a human QR re-scan - the Supervisor must NOT auto-restart a logged-out session (that re-triggers pending adds and escalates toward a ban). It escalates for human re-link instead.",
       "max_restarts_per_hour": 2,
       "no_restart_on": ["LOGGED_OUT", "RATE_LIMIT"],
       "_comment_norestart": "Classified causes that must NOT be auto-restarted; escalate to human instead."
@@ -71,7 +73,7 @@
       "nssm_service": "agents-pipeline-api",
       "auto_recover": true,
       "optional": true,
-      "_comment": "Not installed as a service on this VPS — optional:true means it is skipped cleanly (no false SERVICE_MISSING alarm)."
+      "_comment": "Not installed as a service on this VPS - optional:true means it is skipped cleanly (no false SERVICE_MISSING alarm)."
     },
     "dashboard": {
       "type": "service",

@@ -179,15 +179,20 @@ def follow_up(cfg):
     now = time.time()
     interval = cfg.get("defaults", {}).get("follow_up_mins", 30) * 60
 
+    # Causes the owning agent retries itself every run: escalate once, then stay
+    # quiet. A re-ping would add no information (e.g. wa-community ADD_TIMEOUT -
+    # the customer is left 'pending' and re-attempted on the next run on its own).
+    self_healing = set(cfg.get("defaults", {}).get("self_healing_causes", []))
+
     # severity order for choosing the one incident to report per agent
     priority = {"LOGGED_OUT": 5, "RATE_LIMIT": 5, "ZOHO_AUTH": 4, "ADD_TIMEOUT": 3,
                 "SERVICE_DOWN": 3, "SERVICE_MISSING": 3, "DRAIN_WEDGE": 2,
                 "SSL_CERT": 2, "SPAWN_PY3": 2, "SCHED_STALE": 1, "UNHANDLED": 1}
 
-    # group escalated incidents by agent
+    # group escalated incidents by agent, excluding self-healing causes entirely
     by_agent = {}
     for inc in ledger.open_incidents():
-        if inc.get("status") == "escalated":
+        if inc.get("status") == "escalated" and inc.get("cause") not in self_healing:
             by_agent.setdefault(inc["agent"], []).append(inc)
 
     for agent, incs in by_agent.items():

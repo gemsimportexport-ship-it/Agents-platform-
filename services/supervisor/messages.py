@@ -35,10 +35,10 @@ CAUSE_INFO = {
         "impact": "Pushing it now risks a PERMANENT WhatsApp ban on the number.",
     },
     "ADD_TIMEOUT": {
-        "what": "The agent tried to add customers to WhatsApp but every attempt timed out (nothing got added).",
-        "why": "The WhatsApp connection is stuck or logged out, so the add requests never complete.",
-        "todo": "Check the WhatsApp Capture service is connected. If you've intentionally paused WhatsApp, you can ignore this.",
-        "impact": "New customers are NOT being added to the WhatsApp group until this is fixed.",
+        "what": "The agent tried to add customers to WhatsApp but the attempts timed out (nothing got added yet).",
+        "why": "The WhatsApp connection is stuck or logged out, so the add requests didn't complete.",
+        "todo": "Nothing needed for the customers - the agent keeps each one pending and automatically retries them on its next run. Only act if WhatsApp itself needs attention: check the WhatsApp Capture service is connected (or ignore this if you've paused WhatsApp on purpose).",
+        "impact": "New customers won't actually join the WhatsApp group until WhatsApp is working again - but none are lost; they're queued and retried.",
     },
     "DRAIN_WEDGE": {
         "what": "The agent's task queue got stuck and stopped processing.",
