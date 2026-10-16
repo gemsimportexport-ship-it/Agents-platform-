@@ -1,0 +1,113 @@
+{
+  "_comment": "Supervisor config. Non-secret tunables only. The Supervisor reads platform/registry.json for the agent list and layers these health/recovery/escalation rules on top. Per-agent overrides live under 'agents'; anything not listed uses 'defaults'.",
+
+  "sample_secs": 60,
+  "_comment_sample": "How often the main supervise loop runs one full sweep.",
+
+  "escalation_group": "cp-auto-update",
+  "_comment_escalation": "shared.notify group name for escalations (resolves to a Telegram chat id via config.json notifications.telegram_chat_ids).",
+
+  "working_hours": {
+    "tz": "Asia/Kolkata",
+    "start": "09:30",
+    "end": "21:30",
+    "days": [0, 1, 2, 3, 4, 5],
+    "_comment_days": "0=Mon .. 6=Sun. During working hours the Supervisor FOLLOWS UP on open incidents until resolved; outside, it still escalates once but does not re-ping."
+  },
+
+  "defaults": {
+    "service_prefix": "agents-",
+    "_comment_prefix": "NSSM service name = service_prefix + agent name (e.g. agents-wa-capture).",
+    "auto_recover": true,
+    "max_restarts_per_hour": 3,
+    "restart_backoff_secs": [15, 60, 300],
+    "_comment_backoff": "Wait before restart attempt 1,2,3. After the list is exhausted within the hour, stop auto-restarting and escalate.",
+    "stale_log_mins": 0,
+    "_comment_stale": "0 = do not use log-mtime staleness for this agent. >0 = if the agent's log file has not changed in this many minutes WHILE it is supposed to be active, treat as stuck.",
+    "follow_up_mins": 30,
+    "_comment_followup": "During working hours, re-ping about an unresolved OPEN incident every N minutes."
+  },
+
+  "agents": {
+    "bank-receipts": {
+      "type": "service",
+      "nssm_service": "agents-bank-receipts",
+      "auto_recover": true,
+      "stale_log_mins": 0,
+      "_comment": "Long-running pipeline. Health = NSSM RUNNING. Does the real Zoho writes, so we restart but NEVER touch its EMERGENCY_STOP/config; a restart just reconnects the service.",
+      "max_restarts_per_hour": 3
+    },
+    "wa-capture": {
+      "type": "service",
+      "nssm_service": "agents-wa-capture",
+      "auto_recover": true,
+      "stale_log_mins": 0,
+      "_comment": "Baileys WhatsApp capture (Node). KNOWN failure modes detected from log: 401 logout, drain watchdog wedge ('busy stuck'), rate-overlimit. A 401 LOGOUT needs a human QR re-scan — the Supervisor must NOT auto-restart a logged-out session (that re-triggers pending adds and escalates toward a ban). It escalates for human re-link instead. See recovery.py classify().",
+      "max_restarts_per_hour": 2,
+      "no_restart_on": ["LOGGED_OUT", "RATE_LIMIT"],
+      "_comment_norestart": "Classified causes that must NOT be auto-restarted; escalate to human instead."
+    },
+    "pipeline-api": {
+      "type": "service",
+      "nssm_service": "agents-pipeline-api",
+      "auto_recover": true,
+      "optional": true,
+      "_comment": "Only supervised if the NSSM service exists; skipped cleanly otherwise."
+    },
+    "dashboard": {
+      "type": "service",
+      "nssm_service": "agents-dashboard",
+      "auto_recover": true,
+      "optional": true
+    },
+    "zoho-cp-sync": {
+      "type": "scheduled",
+      "schedule": "30 22 * * *",
+      "grace_mins": 90,
+      "_comment": "Nightly cost-price sync. Health = it logged a SUCCESS marker within grace_mins after its scheduled time. A scheduled job has no service to restart; on miss/failure the Supervisor re-runs it once, then escalates.",
+      "rerun_cmd": "python -m agents.zoho-cp-sync.run",
+      "success_marker": "sync complete",
+      "auto_recover": true
+    },
+    "wa-community": {
+      "type": "scheduled",
+      "schedule": "0 10 * * *",
+      "grace_mins": 120,
+      "rerun_cmd": "python -m agents.wa-community.run",
+      "success_marker": "report sent",
+      "auto_recover": true,
+      "_comment": "Daily customer->Community add. Depends on wa-capture being linked; if wa-capture is LOGGED_OUT, a re-run will fail, so the Supervisor reports the dependency instead of looping re-runs."
+    },
+    "daily-summary": {
+      "type": "scheduled",
+      "schedule": "0 21 * * *",
+      "grace_mins": 60,
+      "rerun_cmd": "python -m agents.bank-receipts.run daily_summary",
+      "success_marker": "summary sent",
+      "auto_recover": true
+    },
+    "shop-demand": {
+      "type": "scheduled",
+      "schedule": "0 21 * * *",
+      "grace_mins": 60,
+      "rerun_cmd": "python -m agents.shop-demand.run",
+      "success_marker": "SHOP DEMAND",
+      "auto_recover": false,
+      "_comment": "Disabled in registry (enabled:false). Supervisor skips disabled agents automatically; left here so it is ready when you enable it."
+    }
+  },
+
+  "log_patterns": {
+    "_comment": "Regexes scanned in each agent's recent log tail to classify health/incidents. Order matters: first match wins. cause = the incident label; severity high=escalate, warn=record only.",
+    "rules": [
+      {"cause": "LOGGED_OUT", "severity": "high", "pattern": "(?i)(logged out|loggedOut|401|connection closed.*401|DisconnectReason\\.loggedOut)"},
+      {"cause": "RATE_LIMIT", "severity": "high", "pattern": "(?i)(rate-overlimit|rate limit|429)"},
+      {"cause": "DRAIN_WEDGE", "severity": "warn", "pattern": "(?i)(busy stuck|watchdog.*force clearing|drain watchdog)"},
+      {"cause": "SPAWN_PY3", "severity": "high", "pattern": "(?i)(spawn python3 ENOENT)"},
+      {"cause": "SSL_CERT", "severity": "high", "pattern": "(?i)(CERTIFICATE_VERIFY_FAILED|unable to get local issuer)"},
+      {"cause": "ROUTER_DOWN", "severity": "warn", "pattern": "(?i)(router unreachable|:4100)"},
+      {"cause": "ZOHO_AUTH", "severity": "high", "pattern": "(?i)(invalid.?token|INVALID_OAUTH|code 57|not authorized to perform)"},
+      {"cause": "UNHANDLED", "severity": "high", "pattern": "(?i)(Traceback \\(most recent call last\\)|UnhandledPromiseRejection|FATAL)"}
+    ]
+  }
+}
