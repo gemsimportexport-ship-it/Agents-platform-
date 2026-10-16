@@ -49,6 +49,29 @@ except Exception as _e:                   # pragma: no cover
     _HAVE_NOTIFY = False
     _NOTIFY_IMPORT_ERR = _e
 
+
+def _load_env_file():
+    """Load C:\\agents\\.env into os.environ (setdefault), independent of whether
+    shared.notify imported. Mirrors shared.config's loader so ZOHO_*/TELEGRAM_*
+    are available for creds + notify even if that import failed."""
+    envp = os.path.join(REPO_ROOT, ".env")
+    if not os.path.isfile(envp):
+        return
+    with open(envp, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if (v.startswith('"') and v.endswith('"')) or \
+               (v.startswith("'") and v.endswith("'")):
+                v = v[1:-1]
+            os.environ.setdefault(k, v)
+
+
+_load_env_file()
+
 CONFIG_PATH = os.path.join(HERE, "config.json")
 
 HTTP_TIMEOUT = 90
@@ -62,9 +85,42 @@ def load_config():
 
 
 def load_zoho_creds(cfg):
-    path = os.environ.get("ZOHO_CREDENTIALS") or cfg["zoho"]["credentials_path"]
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    """Zoho OAuth creds, same source order as the other VPS agents:
+    1. ZOHO_CREDENTIALS env path, or config zoho.credentials_path (JSON file).
+    2. Fallback: platform .env ZOHO_* env vars (already loaded by shared.config
+       when shared.notify was imported). This is how shop-demand/wa-community
+       get creds on the VPS -- there is NO zoho_credentials.json there.
+    Returns a dict using the canonical key names refresh_access_token expects.
+    """
+    path = os.environ.get("ZOHO_CREDENTIALS") or cfg.get("zoho", {}).get("credentials_path")
+    if path and os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    else:
+        raw = {}
+
+    g = raw.get
+    creds = {
+        "client_id": g("client_id") or os.environ.get("ZOHO_CLIENT_ID"),
+        "client_secret": g("client_secret") or os.environ.get("ZOHO_CLIENT_SECRET"),
+        "refresh_token": g("refresh_token") or os.environ.get("ZOHO_REFRESH_TOKEN"),
+        "organization_id": (g("organization_id") or g("org_id") or g("organization")
+                            or os.environ.get("ZOHO_ORG_ID")),
+        "accounts_domain": (g("accounts_domain")
+                            or os.environ.get("ZOHO_ACCOUNTS_DOMAIN")
+                            or "https://accounts.zoho.com"),
+        "books_base_url": (g("books_base_url")
+                           or os.environ.get("ZOHO_BOOKS_BASE_URL")
+                           or "https://www.zohoapis.com/books/v3"),
+    }
+    missing = [k for k in ("client_id", "client_secret", "refresh_token",
+                           "organization_id") if not creds.get(k)]
+    if missing:
+        raise RuntimeError(
+            f"Zoho credentials incomplete (missing {missing}). Provide a creds "
+            f"file at {path!r} or set ZOHO_* vars in C:\\agents\\.env."
+        )
+    return creds
 
 
 # ---------------------------------------------------------------- HTTP helpers
