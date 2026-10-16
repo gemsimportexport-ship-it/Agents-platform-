@@ -7,8 +7,8 @@
     },
 
     "notifications": {
-        "_comment": "PRIMARY delivery = Telegram via shared.notify. 'group' maps to a chat id in the platform-root config.json -> notifications.telegram_chat_ids (cp-auto-update -> GNG BROADCAST, chat -5290472383). Uses TELEGRAM_TOKEN from the platform .env. Router is opt-in and NOT required.",
-        "group": "cp-auto-update"
+        "_comment": "PRIMARY delivery = Telegram via shared.notify. 'group' maps to a chat id in the platform-root config.json -> notifications.telegram_chat_ids. cp-auto-update-tg -> the real CP AUTO UPDATE group (-1004422536689). Uses TELEGRAM_TOKEN from the platform .env. Router is opt-in and NOT required.",
+        "group": "cp-auto-update-tg"
     },
 
     "whatsapp": {

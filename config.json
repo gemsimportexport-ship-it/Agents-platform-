@@ -5,8 +5,9 @@
     "router_url": null,
     "group": "cp-auto-update",
     "telegram_chat_ids": {
-      "_comment": "Direct-Telegram destinations: group name -> chat id. cp-auto-update -> GNG BROADCAST group.",
-      "cp-auto-update": "-5290472383"
+      "_comment": "Direct-Telegram destinations: group name -> chat id. cp-auto-update -> GNG BROADCAST group (shop-demand/bank-receipts error alerts). cp-auto-update-tg -> the real CP AUTO UPDATE group (the cost-price report).",
+      "cp-auto-update": "-5290472383",
+      "cp-auto-update-tg": "-1004422536689"
     }
   },
   "watchdog": {
