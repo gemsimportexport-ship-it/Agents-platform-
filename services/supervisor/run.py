@@ -1,4 +1,4 @@
-r"""services/supervisor/run.py — the Supervisor (Manager) Agent.
+r"""services/supervisor/run.py - the Supervisor (Manager) Agent.
 
 One sweep every sample_secs:
   1. Load the agent registry (platform/registry.json) + supervisor config.
@@ -95,12 +95,12 @@ def _notify(text, group):
 def _escalation_text(agent, inc, plan, extra=""):
     acts = "; ".join(f"{a['action']} -> {a['result']}" for a in inc.get("actions", [])) or "none yet"
     return (
-        f"🚨 SUPERVISOR ESCALATION — agent '{agent}' needs you\n"
-        f"• Problem: {inc['cause']} ({inc['severity']})\n"
-        f"• What: {inc['detail']}\n"
-        f"• Why / likely root cause: {plan.get('human_note', 'see log')}\n"
-        f"• Tried automatically: {acts}\n"
-        f"• Action required from you: {_action_required(inc['cause'])}\n"
+        f"[SUPERVISOR ESCALATION] agent '{agent}' needs you\n"
+        f"- Problem: {inc['cause']} ({inc['severity']})\n"
+        f"- What: {inc['detail']}\n"
+        f"- Why / likely root cause: {plan.get('human_note', 'see log')}\n"
+        f"- Tried automatically: {acts}\n"
+        f"- Action required from you: {_action_required(inc['cause'])}\n"
         f"{extra}".strip()
     )
 
@@ -142,13 +142,13 @@ def handle_unhealthy(cfg, agent, acfg, probe):
             ledger.mark_resolved(inc, "service restarted and RUNNING")
             ledger.learn(agent, cause, worked_action="nssm restart",
                          resolved=True)
-            _notify(f"✅ Supervisor auto-recovered '{agent}': {cause} — {msg}",
+            _notify(f"[OK] Supervisor auto-recovered '{agent}': {cause} - {msg}",
                     cfg.get("escalation_group"))
         elif exhausted:
             ledger.mark_escalated(inc)
             ledger.learn(agent, cause, resolved=False)
             _notify(_escalation_text(agent, inc, plan,
-                    extra="• Auto-restart cap reached — not retrying."),
+                    extra="- Auto-restart cap reached - not retrying."),
                     cfg.get("escalation_group"))
         # else: not exhausted, will retry next sweep
         return inc
@@ -159,7 +159,7 @@ def handle_unhealthy(cfg, agent, acfg, probe):
         if ok:
             ledger.mark_resolved(inc, "scheduled job re-ran successfully")
             ledger.learn(agent, cause, worked_action="rerun job", resolved=True)
-            _notify(f"✅ Supervisor re-ran '{agent}' successfully after {cause}.",
+            _notify(f"[OK] Supervisor re-ran '{agent}' successfully after {cause}.",
                     cfg.get("escalation_group"))
         else:
             ledger.mark_escalated(inc)
@@ -196,9 +196,9 @@ def follow_up(cfg):
         if now - last_epoch >= interval:
             ledger.mark_followup(inc)
             _notify(
-                f"⏰ FOLLOW-UP — '{inc['agent']}' incident {inc['id']} ({inc['cause']}) is STILL OPEN "
-                f"since {inc['opened_at']}.\n• {inc['detail']}\n"
-                f"• Action still required: {_action_required(inc['cause'])}\n"
+                f"[FOLLOW-UP] '{inc['agent']}' incident {inc['id']} ({inc['cause']}) is STILL OPEN "
+                f"since {inc['opened_at']}.\n- {inc['detail']}\n"
+                f"- Action still required: {_action_required(inc['cause'])}\n"
                 f"This stays open until the agent is confirmed working.",
                 cfg.get("escalation_group"))
 
@@ -220,7 +220,7 @@ def sweep():
             for inc in ledger.open_incidents():
                 if inc["agent"] == name:
                     ledger.mark_resolved(inc, "agent put ON HOLD by user; monitoring paused")
-            _log.info("[%s] ON HOLD (%s) — monitoring paused", name,
+            _log.info("[%s] ON HOLD (%s) - monitoring paused", name,
                       acfg.get("hold_reason", "no reason given"))
             continue
         p = health.probe(name, acfg, rules)

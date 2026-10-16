@@ -1,4 +1,4 @@
-"""services/supervisor/health.py — probe each agent and classify its state.
+"""services/supervisor/health.py - probe each agent and classify its state.
 
 A probe returns a dict:
   {agent, kind, healthy: bool, cause: str|None, severity: str, detail: str}
@@ -9,7 +9,7 @@ config log_patterns (LOGGED_OUT, DRAIN_WEDGE, ...) or a synthetic one
 
 NSSM/service control is Windows-only; on Mac (dev) it degrades to a no-op probe
 so the module imports and the loop can be unit-tested. sys.platform is used
-throughout — NEVER platform.system() (that resolves to the project 'platform/'
+throughout - NEVER platform.system() (that resolves to the project 'platform/'
 package on this repo).
 """
 import os
@@ -162,8 +162,21 @@ def probe_scheduled(agent, acfg, rules):
     grace = acfg.get("grace_mins", 120)
     m = log_mtime_mins(agent)
 
-    # a hard-error signature in the log always wins
     cause, sev, line = classify_log(tail, rules)
+
+    # Recency check: if the success marker appears LATER in the log than the last
+    # error line, the job recovered after that error -> healthy. This stops a stale
+    # old error (e.g. one ADD_TIMEOUT line) from marking the agent unhealthy forever.
+    if cause and marker and tail:
+        lines = tail.splitlines()
+        last_err = max((i for i, L in enumerate(lines) if line and line in L), default=-1)
+        last_ok = max((i for i, L in enumerate(lines) if marker.lower() in L.lower()), default=-1)
+        if last_ok > last_err and (m is None or m < grace):
+            return {"agent": agent, "kind": "scheduled", "healthy": True, "cause": None,
+                    "severity": "info",
+                    "detail": f"recovered: '{marker}' logged after last {cause}"}
+
+    # a hard-error signature that is still the most recent signal wins
     if cause:
         return {"agent": agent, "kind": "scheduled", "healthy": False, "cause": cause,
                 "severity": sev, "detail": f"last run shows {cause}: {line}"}
@@ -177,7 +190,7 @@ def probe_scheduled(agent, acfg, rules):
             return {"agent": agent, "kind": "scheduled", "healthy": False, "cause": "SCHED_STALE",
                     "severity": "high",
                     "detail": f"no fresh run: log idle {m:.0f}m (> grace {grace}m), marker '{marker}' not fresh"}
-    # no log at all / cannot tell — report as unknown-warn, do not thrash
+    # no log at all / cannot tell -> report as unknown-warn, do not thrash
     return {"agent": agent, "kind": "scheduled", "healthy": True, "cause": None,
             "severity": "info", "detail": "no error signature; freshness indeterminate (treated ok)"}
 
