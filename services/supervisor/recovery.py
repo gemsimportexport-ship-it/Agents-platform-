@@ -28,7 +28,7 @@ IS_WIN = sys.platform.startswith("win")
 _restart_hist = defaultdict(list)
 
 # causes that must be escalated to a human, never auto-restarted
-HUMAN_ONLY = {"LOGGED_OUT", "RATE_LIMIT", "ZOHO_AUTH", "SERVICE_MISSING"}
+HUMAN_ONLY = {"LOGGED_OUT", "RATE_LIMIT", "ZOHO_AUTH", "SERVICE_MISSING", "ADD_TIMEOUT"}
 
 
 def _nssm(action, svc):
@@ -147,6 +147,12 @@ _REMEDY = {
                  "python.exe explicitly.",
     "DRAIN_WEDGE": "Drainer watchdog wedged (busy stuck). A restart clears it; if recurring, the "
                    "drain pass is exceeding the busy timeout — reduce MAX_PER_PASS.",
+    "ADD_TIMEOUT": "Every WhatsApp auto-add/reminder is timing out while agents-wa-capture shows "
+                   "Running — classic DEAD/WEDGED in-process Baileys drainer (an unwrapped await "
+                   "holding busy=true) OR a silently logged-out session. Do NOT blindly re-run "
+                   "wa-community (it just repeats timeouts and risks the account). Check wa-capture: "
+                   "is it really linked? Is the drainer stuck? If the account is resting/paused, this "
+                   "is expected — keep adds paused.",
     "ROUTER_DOWN": "The :4100 router is unreachable; notify falls back to direct Telegram. Usually "
                    "benign unless a report is actually missing.",
 }

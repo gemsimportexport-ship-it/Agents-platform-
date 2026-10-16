@@ -109,6 +109,7 @@ def _action_required(cause):
     m = {
         "LOGGED_OUT": "Re-scan the Baileys QR from the service's PNG after advancing wa_commands.cursor past pending adds.",
         "RATE_LIMIT": "Leave the WhatsApp account idle 48h+; do NOT re-link or retry.",
+        "ADD_TIMEOUT": "Check agents-wa-capture: confirm it is linked and the drainer is not wedged. If the account is intentionally resting, keep adds paused and this can be ignored.",
         "ZOHO_AUTH": "Refresh the Zoho token (or switch Self Client -> Server-based app if writes 57).",
         "SERVICE_MISSING": "Re-register the NSSM service.",
         "SSL_CERT": "Install certifi + set SSL_CERT_FILE (machine).",

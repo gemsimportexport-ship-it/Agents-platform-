@@ -37,22 +37,39 @@
       "_comment": "Long-running pipeline. Health = NSSM RUNNING. Does the real Zoho writes, so we restart but NEVER touch its EMERGENCY_STOP/config; a restart just reconnects the service.",
       "max_restarts_per_hour": 3
     },
+    "bank-receipts": {
+      "type": "service",
+      "nssm_service": "agents-wa-capture",
+      "auto_recover": true,
+      "stale_log_mins": 0,
+      "_comment": "bank-receipts is NOT a standalone NSSM service on the VPS — its WhatsApp capture + Zoho pipeline runs inside agents-wa-capture. So we map it to that service. The bank-receipts.log is still scanned for pipeline errors; a restart reconnects the capture process and NEVER touches EMERGENCY_STOP/config.",
+      "max_restarts_per_hour": 2,
+      "no_restart_on": ["LOGGED_OUT", "RATE_LIMIT"]
+    },
     "wa-capture": {
       "type": "service",
       "nssm_service": "agents-wa-capture",
       "auto_recover": true,
       "stale_log_mins": 0,
-      "_comment": "Baileys WhatsApp capture (Node). KNOWN failure modes detected from log: 401 logout, drain watchdog wedge ('busy stuck'), rate-overlimit. A 401 LOGOUT needs a human QR re-scan — the Supervisor must NOT auto-restart a logged-out session (that re-triggers pending adds and escalates toward a ban). It escalates for human re-link instead. See recovery.py classify().",
+      "_comment": "Baileys WhatsApp capture (Node). KNOWN failure modes detected from log: 401 logout, drain watchdog wedge ('busy stuck'), rate-overlimit, and the ADD_TIMEOUT symptom (every auto-add times out while the process shows Running = dead/wedged in-process drainer). A 401 LOGOUT needs a human QR re-scan — the Supervisor must NOT auto-restart a logged-out session (that re-triggers pending adds and escalates toward a ban). It escalates for human re-link instead.",
       "max_restarts_per_hour": 2,
       "no_restart_on": ["LOGGED_OUT", "RATE_LIMIT"],
       "_comment_norestart": "Classified causes that must NOT be auto-restarted; escalate to human instead."
+    },
+    "tg-skip": {
+      "type": "service",
+      "nssm_service": "agents-tg-skip",
+      "auto_recover": true,
+      "stale_log_mins": 0,
+      "_comment": "Telegram skip-control service (running on the VPS). Plain restart on crash.",
+      "max_restarts_per_hour": 3
     },
     "pipeline-api": {
       "type": "service",
       "nssm_service": "agents-pipeline-api",
       "auto_recover": true,
       "optional": true,
-      "_comment": "Only supervised if the NSSM service exists; skipped cleanly otherwise."
+      "_comment": "Not installed as a service on this VPS — optional:true means it is skipped cleanly (no false SERVICE_MISSING alarm)."
     },
     "dashboard": {
       "type": "service",
@@ -72,11 +89,11 @@
     "wa-community": {
       "type": "scheduled",
       "schedule": "0 10 * * *",
-      "grace_mins": 120,
+      "grace_mins": 150,
       "rerun_cmd": "python -m agents.wa-community.run",
-      "success_marker": "report sent",
-      "auto_recover": true,
-      "_comment": "Daily customer->Community add. Depends on wa-capture being linked; if wa-capture is LOGGED_OUT, a re-run will fail, so the Supervisor reports the dependency instead of looping re-runs."
+      "success_marker": "run complete",
+      "auto_recover": false,
+      "_comment": "Daily customer->Community add. Real log marker is 'run complete (live)'. auto_recover is FALSE: a re-run only helps if wa-capture is actually sending; when every add TIMES OUT (ADD_TIMEOUT) or wa-capture is logged out, re-running just repeats the timeouts and risks the account. So on an ADD_TIMEOUT/LOGGED_OUT signal the Supervisor REPORTS the wa-capture dependency instead of looping re-runs."
     },
     "daily-summary": {
       "type": "scheduled",
@@ -103,6 +120,7 @@
       {"cause": "LOGGED_OUT", "severity": "high", "pattern": "(?i)(logged out|loggedOut|401|connection closed.*401|DisconnectReason\\.loggedOut)"},
       {"cause": "RATE_LIMIT", "severity": "high", "pattern": "(?i)(rate-overlimit|rate limit|429)"},
       {"cause": "DRAIN_WEDGE", "severity": "warn", "pattern": "(?i)(busy stuck|watchdog.*force clearing|drain watchdog)"},
+      {"cause": "ADD_TIMEOUT", "severity": "warn", "pattern": "(?i)(auto-add TIMEOUT|reminder \\d+ TIMEOUT)"},
       {"cause": "SPAWN_PY3", "severity": "high", "pattern": "(?i)(spawn python3 ENOENT)"},
       {"cause": "SSL_CERT", "severity": "high", "pattern": "(?i)(CERTIFICATE_VERIFY_FAILED|unable to get local issuer)"},
       {"cause": "ROUTER_DOWN", "severity": "warn", "pattern": "(?i)(router unreachable|:4100)"},
