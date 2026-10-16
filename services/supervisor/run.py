@@ -168,22 +168,42 @@ def handle_healthy(agent, probe, cfg=None):
 
 
 def follow_up(cfg):
-    """During working hours, re-ping unresolved escalated incidents."""
+    """During working hours, re-ping unresolved escalated incidents.
+
+    Sends at most ONE reminder per agent per cycle: when an agent has several open
+    incidents (e.g. ADD_TIMEOUT and SCHED_STALE from the same root cause), the
+    highest-priority one is chosen so the user is not double-pinged.
+    """
     if not _in_working_hours(cfg):
         return
     now = time.time()
     interval = cfg.get("defaults", {}).get("follow_up_mins", 30) * 60
+
+    # severity order for choosing the one incident to report per agent
+    priority = {"LOGGED_OUT": 5, "RATE_LIMIT": 5, "ZOHO_AUTH": 4, "ADD_TIMEOUT": 3,
+                "SERVICE_DOWN": 3, "SERVICE_MISSING": 3, "DRAIN_WEDGE": 2,
+                "SSL_CERT": 2, "SPAWN_PY3": 2, "SCHED_STALE": 1, "UNHANDLED": 1}
+
+    # group escalated incidents by agent
+    by_agent = {}
     for inc in ledger.open_incidents():
-        if inc.get("status") != "escalated":
-            continue
-        last = inc.get("last_followup_at")
+        if inc.get("status") == "escalated":
+            by_agent.setdefault(inc["agent"], []).append(inc)
+
+    for agent, incs in by_agent.items():
+        # pick the most important incident for this agent
+        chosen = max(incs, key=lambda i: priority.get(i.get("cause"), 0))
+        last = chosen.get("last_followup_at")
         try:
             last_epoch = datetime.fromisoformat(last).timestamp() if last else 0
         except Exception:  # noqa: BLE001
             last_epoch = 0
         if now - last_epoch >= interval:
-            ledger.mark_followup(inc)
-            _notify(messages.followup(inc["agent"], inc), cfg.get("escalation_group"))
+            # mark ALL of this agent's incidents followed-up so the quieter ones
+            # don't start their own timer and re-ping next cycle.
+            for inc in incs:
+                ledger.mark_followup(inc)
+            _notify(messages.followup(agent, chosen), cfg.get("escalation_group"))
 
 
 def sweep():
