@@ -1,0 +1,30 @@
+{
+    "_comment": "CP AUTO UPDATE agent (VPS edition). Scans all Zoho inventory items, finds every REPLACEMENT item, matches it to its source item (name minus 'REPLACEMENT'), and updates the Replacement item's Cost Price (purchase_rate) when it differs. Posts ONE report to Telegram (the channel that actually delivered) via shared.notify, with an OPTIONAL WhatsApp copy. Reuses the zoho-cp-sync Zoho OAuth app and the platform .env TELEGRAM_TOKEN. Runs daily on the VPS under Windows Task Scheduler.",
+
+    "zoho": {
+        "_comment": "Reuse the proven CP Auto Update Zoho OAuth app. On the VPS this file lives under C:\\agents. Overridable by env ZOHO_CREDENTIALS.",
+        "credentials_path": "C:\\agents\\agents\\cp-auto-update\\config\\zoho_credentials.json"
+    },
+
+    "notifications": {
+        "_comment": "PRIMARY delivery = Telegram via shared.notify. 'group' maps to a chat id in the platform-root config.json -> notifications.telegram_chat_ids (cp-auto-update -> GNG BROADCAST, chat -5290472383). Uses TELEGRAM_TOKEN from the platform .env. Router is opt-in and NOT required.",
+        "group": "cp-auto-update"
+    },
+
+    "whatsapp": {
+        "_comment": "OPTIONAL second channel. Set enabled=true and fill target_group_jid to also post to the CP AUTO UPDATE WhatsApp group via the wa-capture send-group bridge. Find the JID with: python run.py --discover-group. Note the Baileys JID differs from the Mac whatsapp-web.js id (120363411376715057@g.us). Left OFF by default because Telegram was the working channel.",
+        "enabled": false,
+        "commands_file": "C:\\agents\\agents\\wa-community\\data\\wa_commands.jsonl",
+        "results_file": "C:\\agents\\agents\\wa-community\\data\\wa_results.jsonl",
+        "target_group_name": "CP AUTO UPDATE",
+        "target_group_jid": "",
+        "result_wait_secs": 90
+    },
+
+    "run": {
+        "_comment": "mode: dry-run (read + compare + print report, NO Zoho writes, NO notify) | live (updates mismatched Replacement items in Zoho AND sends the report). send_always: send the report even on a zero-update day (true = daily heartbeat, matches old Mac behaviour). emergency_stop: true halts a run cleanly without unscheduling.",
+        "mode": "live",
+        "send_always": true,
+        "emergency_stop": false
+    }
+}
