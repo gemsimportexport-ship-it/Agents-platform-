@@ -19,6 +19,7 @@
 import { makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage }
   from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
+import QRCode from 'qrcode';
 import pino from 'pino';
 import fs from 'fs';
 import path from 'path';
@@ -167,6 +168,16 @@ async function start() {
       // PNG can be generated when the terminal mangles the ASCII blocks.
       log('QR: ' + qr);
       try { fs.writeFileSync('C:/agents/wa-qr.txt', qr); } catch (e) {}
+      // Write a clean, high-contrast PNG of the LATEST QR, overwriting on every
+      // refresh. WhatsApp rotates the QR about every 20s and the OLD one dies the
+      // instant a new one is emitted — scanning a stale terminal frame is the
+      // "Couldn't link / try again" cause. Opening this PNG (it auto-updates) and
+      // scanning it guarantees you always hit the current QR. Larger margin +
+      // size so a phone camera locks on fast.
+      QRCode.toFile('C:/agents/wa-qr.png', qr, { margin: 2, width: 512,
+        errorCorrectionLevel: 'M' })
+        .then(() => log('QR PNG updated: C:/agents/wa-qr.png (open it; it refreshes automatically)'))
+        .catch((e) => log('QR PNG write failed:', e.message));
     }
     if (connection === 'open') {
       log('connected. resolving group', JSON.stringify(GROUP_NAME));
