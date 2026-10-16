@@ -35,6 +35,12 @@ const SENT_MARKER = path.join(AGENT_DIR, 'data', 'wa_commands.cursor');
 const DAYCAP_FILE = path.join(AGENT_DIR, 'data', 'wa_daycap.json');
 const SEND_GAP_MS = parseInt(process.env.WA_SEND_GAP_MS || '8000', 10);
 const MAX_PER_DAY = parseInt(process.env.WA_MAX_SENDS_PER_DAY || '400', 10);
+// 'add' (group member add) is the SINGLE most ban-prone WhatsApp operation — a
+// burst of adds is what provoked the 401 logout. Throttle it far harder than a
+// normal message: a long inter-add gap and a small daily add cap. Plain sends
+// (shop-demand list, bank-receipts replies) keep the fast 8s gap / 400 cap.
+const ADD_GAP_MS = parseInt(process.env.WA_ADD_GAP_MS || '90000', 10);   // 90s between adds
+const MAX_ADDS_PER_DAY = parseInt(process.env.WA_MAX_ADDS_PER_DAY || '15', 10);
 
 const log = (...a) => console.log(new Date().toISOString(), '[wa-commands]', ...a);
 
@@ -48,12 +54,13 @@ function dayKey() { return new Date().toISOString().slice(0, 10); }
 function readDayCap() {
   try {
     const o = JSON.parse(fs.readFileSync(DAYCAP_FILE, 'utf8'));
-    if (o.day === dayKey()) return o;
+    if (o.day === dayKey()) return { adds: 0, ...o };
   } catch {}
-  return { day: dayKey(), count: 0 };
+  return { day: dayKey(), count: 0, adds: 0 };
 }
-function bumpDayCap(cap) {
+function bumpDayCap(cap, isAdd) {
   cap.count += 1;
+  if (isAdd) cap.adds = (cap.adds || 0) + 1;
   try { fs.writeFileSync(DAYCAP_FILE, JSON.stringify(cap)); } catch {}
 }
 
@@ -280,10 +287,18 @@ export function attachCommandDrainer(getSock, getReady) {
         try { cmd = JSON.parse(lines[i]); } catch { writeCursor(i + 1); continue; }
 
         const cap = readDayCap();
+        const isAdd = cmd.op === 'add';
         const isSend = cmd.op === 'add' || cmd.op === 'send' || cmd.op === 'send-group';
         if (isSend && cap.count >= MAX_PER_DAY) {
           appendResult({ id: cmd.id, ok: false, op: cmd.op, code: 429,
             detail: `daily send cap ${MAX_PER_DAY} reached` });
+          writeCursor(i + 1);
+          continue;
+        }
+        // Separate, much smaller cap for the ban-prone 'add' operation.
+        if (isAdd && (cap.adds || 0) >= MAX_ADDS_PER_DAY) {
+          appendResult({ id: cmd.id, ok: false, op: cmd.op, code: 429,
+            detail: `daily ADD cap ${MAX_ADDS_PER_DAY} reached — try again tomorrow` });
           writeCursor(i + 1);
           continue;
         }
@@ -301,7 +316,7 @@ export function attachCommandDrainer(getSock, getReady) {
         }
         result.id = cmd.id;
         appendResult(result);
-        if (isSend) { bumpDayCap(cap); processedThisPass++; }
+        if (isSend) { bumpDayCap(cap, isAdd); processedThisPass++; }
         log(cmd.op, cmd.number || '', '->', result.ok ? 'OK' : `FAIL(${result.detail})`);
         writeCursor(i + 1);
 
@@ -317,7 +332,10 @@ export function attachCommandDrainer(getSock, getReady) {
           break;
         }
 
-        if (isSend) await sleep(SEND_GAP_MS);     // throttle only real sends
+        // Throttle only real sends. An 'add' waits far longer than a plain send,
+        // since a rapid run of adds is what WhatsApp treats as abuse.
+        if (isAdd) await sleep(ADD_GAP_MS);
+        else if (isSend) await sleep(SEND_GAP_MS);
       }
     } catch (e) {
       log('drain error:', e.message);

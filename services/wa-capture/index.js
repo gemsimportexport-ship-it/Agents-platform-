@@ -199,7 +199,13 @@ async function start() {
         // disk makes the NEXT start reload a dead cred and 401 again immediately —
         // the infinite 401 loop seen when the service auto-restarts. Clear it so
         // the next start presents a fresh QR instead of reusing dead auth.
-        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); log('auth dir cleared after logout — next start will need a QR scan'); } catch (e) { log('auth clear failed:', e.message); }
+        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); log('auth dir cleared after logout — presenting a fresh QR'); } catch (e) { log('auth clear failed:', e.message); }
+        // Now that the dead credential is gone, start AGAIN. With no stored auth,
+        // Baileys emits a QR (connection.update -> qr) instead of 401'ing, so the
+        // user can re-scan WITHOUT having to kill and relaunch the process. A short
+        // backoff lets WhatsApp's anti-abuse cool off before the fresh connect.
+        backoff = Math.min(Math.max(backoff, 5000) * 1.5, 30000);
+        setTimeout(startGuarded, backoff);
       } else {
         backoff = Math.min(backoff * 1.5, 30000);   // grow the gap, cap at 30s
         setTimeout(startGuarded, backoff);           // guarded => never overlapping sockets
