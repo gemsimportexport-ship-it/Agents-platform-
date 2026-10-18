@@ -41,6 +41,14 @@ const MAX_PER_DAY = parseInt(process.env.WA_MAX_SENDS_PER_DAY || '400', 10);
 // (shop-demand list, bank-receipts replies) keep the fast 8s gap / 400 cap.
 const ADD_GAP_MS = parseInt(process.env.WA_ADD_GAP_MS || '90000', 10);   // 90s between adds
 const MAX_ADDS_PER_DAY = parseInt(process.env.WA_MAX_ADDS_PER_DAY || '15', 10);
+// 'add' is DISABLED by default. A single privacy-blocked add (status 401/403) is
+// what kicks the WHOLE shared session (401 loggedOut) — which then wipes auth and
+// forces a fresh QR. That one operation is the entire cause of the "re-scan every
+// time" pain. So an 'add' command is NOT executed unless the operator explicitly
+// opts in with WA_ADD_ENABLED=1. When disabled, the add is acknowledged with a
+// clear result and the cursor advances (so it never fires on connect and never
+// logs the session out). Member-adds are done via an invite-LINK message instead.
+const ADD_ENABLED = process.env.WA_ADD_ENABLED === '1';
 
 const log = (...a) => console.log(new Date().toISOString(), '[wa-commands]', ...a);
 
@@ -289,6 +297,16 @@ export function attachCommandDrainer(getSock, getReady) {
         const cap = readDayCap();
         const isAdd = cmd.op === 'add';
         const isSend = cmd.op === 'add' || cmd.op === 'send' || cmd.op === 'send-group';
+        // SAFETY GATE: 'add' is disabled unless WA_ADD_ENABLED=1. A privacy-blocked
+        // add is the one operation that 401-logs-out the whole shared session and
+        // forces a re-scan. When disabled, acknowledge it and advance the cursor so
+        // it is NEVER executed against the socket (no logout, no QR loop).
+        if (isAdd && !ADD_ENABLED) {
+          appendResult({ id: cmd.id, ok: false, op: 'add', code: 0,
+            detail: 'add disabled (set WA_ADD_ENABLED=1 to allow) — skipped to protect shared session' });
+          writeCursor(i + 1);
+          continue;
+        }
         if (isSend && cap.count >= MAX_PER_DAY) {
           appendResult({ id: cmd.id, ok: false, op: cmd.op, code: 429,
             detail: `daily send cap ${MAX_PER_DAY} reached` });
