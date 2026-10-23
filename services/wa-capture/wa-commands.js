@@ -238,12 +238,26 @@ async function doSendGroup(sock, groupJid, text) {
 export function attachCommandDrainer(getSock, getReady) {
   let busy = false;
   let busySince = 0;
-  const BUSY_MAX_MS = 120000;  // watchdog last-resort: with the per-pass batch cap
-                               // below a pass can never run this long legitimately,
-                               // so this only ever fires on a true wedge.
-  const MAX_PER_PASS = 5;      // process at most this many sends per pass, then
-                               // release busy and continue next tick — keeps every
-                               // pass short so passes never overlap (no duplicates).
+  // The inter-send/add GAP is NO LONGER enforced with `await sleep()` INSIDE the
+  // busy section. That was the bug: with ADD_GAP_MS=90s a pass that did 2+ adds
+  // stayed "busy" for 180s+, which is longer than the 120s watchdog — so the
+  // watchdog force-cleared `busy` MID-pass (while it was legitimately sleeping),
+  // the next tick started an OVERLAPPING pass, and the same add fired twice. That
+  // duplicate-add storm is what WhatsApp 401-logged-out the shared session.
+  // Fix: the gap is now enforced by a persistent `nextSendAllowedAt` timestamp
+  // that survives across ticks. A pass holds `busy` only for the actual network
+  // calls (each already withTimeout-bounded), never for the 90s gap — so a pass
+  // can never run long enough to trip the watchdog, and passes never overlap.
+  let nextSendAllowedAt = 0;
+  const BUSY_MAX_MS = 180000;  // watchdog last-resort ONLY. With the gap no longer
+                               // slept inside `busy` and at most one send/add per
+                               // pass, a legit pass holds busy for mere network
+                               // time (each call withTimeout-bounded <=30s), well
+                               // under this. It now only ever fires on a true wedge.
+  const MAX_PER_PASS = 1;      // process at most ONE throttled send/add per pass,
+                               // then release busy and continue next tick. Combined
+                               // with nextSendAllowedAt this guarantees passes stay
+                               // short and never overlap (no duplicate adds, ever).
   fs.mkdirSync(path.dirname(CMD_FILE), { recursive: true });
   if (!fs.existsSync(CMD_FILE)) fs.writeFileSync(CMD_FILE, '');
   log('command drainer attached. cmd:', CMD_FILE);
@@ -321,6 +335,15 @@ export function attachCommandDrainer(getSock, getReady) {
           continue;
         }
 
+        // INTER-SEND GAP GATE (replaces the old `await sleep()` that used to run
+        // INSIDE this pass while holding `busy`). For a real send/add, if we are
+        // still inside the cooldown window from the previous one, do NOT sleep
+        // here — just BREAK the pass. The command stays queued (cursor unchanged)
+        // and a later tick picks it up once the window has passed. This keeps the
+        // pass short (busy released immediately) so the watchdog never misfires
+        // and passes never overlap.
+        if (isSend && Date.now() < nextSendAllowedAt) break;
+
         let result;
         try {
           if (cmd.op === 'add') result = await doAdd(sock, cmd.number, cmd.group_jid);
@@ -351,9 +374,13 @@ export function attachCommandDrainer(getSock, getReady) {
         }
 
         // Throttle only real sends. An 'add' waits far longer than a plain send,
-        // since a rapid run of adds is what WhatsApp treats as abuse.
-        if (isAdd) await sleep(ADD_GAP_MS);
-        else if (isSend) await sleep(SEND_GAP_MS);
+        // since a rapid run of adds is what WhatsApp treats as abuse. We do NOT
+        // sleep here (that used to hold `busy` and trip the watchdog). Instead we
+        // record WHEN the next send/add is allowed; the gate at the top of the
+        // loop body breaks the pass until that time, enforcing the gap across
+        // ticks without ever holding `busy` for the duration.
+        if (isAdd) nextSendAllowedAt = Date.now() + ADD_GAP_MS;
+        else if (isSend) nextSendAllowedAt = Date.now() + SEND_GAP_MS;
       }
     } catch (e) {
       log('drain error:', e.message);
