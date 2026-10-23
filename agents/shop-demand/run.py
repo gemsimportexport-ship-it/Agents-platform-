@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime
 
 # On Windows the console often prints UTF-8 text through a cp1252 codec, which
@@ -263,13 +264,28 @@ def main():
         return 3
 
     res = bridge.send_group(jid, text)
+    # The wa-capture session can be mid-reconnect at the scheduled run time
+    # (e.g. 11 PM), so a single send often times out before the socket is
+    # ready. Retry a few times with a gap — each attempt waits result_wait_secs
+    # for the drainer, so a session that comes up late still gets the message.
+    attempts = max(1, int(wc.get("send_retries", 3)))
+    gap = max(0, int(wc.get("send_retry_gap_secs", 20)))
+    tries = 1
+    while not res.get("ok") and tries < attempts:
+        log.warning("send attempt %d/%d failed (%s); retrying in %ds",
+                    tries, attempts, res.get("detail"), gap)
+        time.sleep(gap)
+        tries += 1
+        res = bridge.send_group(jid, text)
     if res.get("ok"):
-        log.info("SHOP DEMAND message sent to %s (%d products).", jid, len(needing))
+        log.info("SHOP DEMAND message sent to %s (%d products) on attempt %d/%d.",
+                 jid, len(needing), tries, attempts)
         print(f"[sent to {jid}]")
         return 0
-    log.error("send failed: %s", res.get("detail"))
+    log.error("send failed after %d attempt(s): %s", tries, res.get("detail"))
     try:
-        notify.send(f"[ALERT] SHOP DEMAND: WhatsApp send failed: {res.get('detail')}",
+        notify.send(f"[ALERT] SHOP DEMAND: WhatsApp send failed after {tries} "
+                    f"attempt(s): {res.get('detail')}",
                     group=cfg.get("notifications", {}).get("group"))
     except Exception:
         pass
