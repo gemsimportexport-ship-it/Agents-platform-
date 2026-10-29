@@ -244,11 +244,20 @@ def main():
 
     print("\n" + "=" * 60 + "\n" + text + "\n" + "=" * 60 + "\n")
 
+    # Preview the per-message split exactly as it will be sent to WhatsApp
+    # (each product as its OWN message). The product list is identical to the
+    # consolidated preview above — only the delivery format differs.
+    preview_msgs = message_mod.build_messages(decisions, cfg["message"])
+    print(f"[will send as {len(preview_msgs)} separate WhatsApp messages]")
+    for i, m in enumerate(preview_msgs, start=1):
+        print(f"  {i:>2}. {m}")
+    print()
+
     if mode != "live":
         log.info("dry-run: NOT sending to WhatsApp. (use --live to send)")
         return 0
 
-    # --- send ONE message to the SHOP DEMAND group -------------------------
+    # --- send each product as its OWN message to the SHOP DEMAND group -----
     wc = cfg["whatsapp"]
     bridge = WaBridge(_p(wc["commands_file"]), _p(wc["results_file"]),
                       wait_secs=wc.get("result_wait_secs", 60), logger=log)
@@ -263,33 +272,52 @@ def main():
             pass
         return 3
 
-    res = bridge.send_group(jid, text)
-    # The wa-capture session can be mid-reconnect at the scheduled run time
-    # (e.g. 11 PM), so a single send often times out before the socket is
-    # ready. Retry a few times with a gap — each attempt waits result_wait_secs
-    # for the drainer, so a session that comes up late still gets the message.
+    # Send each product as a SEPARATE WhatsApp message (header, intro, one line
+    # per product, total, footer) for easier reading on the phone. This changes
+    # ONLY the output format — the product list is the same consolidated set
+    # built from `decisions`. The wa-capture drainer already paces outbound sends
+    # (one per ~8s, daily cap) so this will not flood the group.
+    messages = message_mod.build_messages(decisions, cfg["message"])
+    if not messages:
+        log.info("nothing to send (empty message list).")
+        return 0
+
     attempts = max(1, int(wc.get("send_retries", 3)))
     gap = max(0, int(wc.get("send_retry_gap_secs", 20)))
-    tries = 1
-    while not res.get("ok") and tries < attempts:
-        log.warning("send attempt %d/%d failed (%s); retrying in %ds",
-                    tries, attempts, res.get("detail"), gap)
-        time.sleep(gap)
-        tries += 1
-        res = bridge.send_group(jid, text)
-    if res.get("ok"):
-        log.info("SHOP DEMAND message sent to %s (%d products) on attempt %d/%d.",
-                 jid, len(needing), tries, attempts)
-        print(f"[sent to {jid}]")
-        return 0
-    log.error("send failed after %d attempt(s): %s", tries, res.get("detail"))
-    try:
-        notify.send(f"[ALERT] SHOP DEMAND: WhatsApp send failed after {tries} "
-                    f"attempt(s): {res.get('detail')}",
+    sent = 0
+    for idx, msg in enumerate(messages, start=1):
+        # The wa-capture session can be mid-reconnect at the scheduled run time
+        # (e.g. 11 PM), so an early send may time out before the socket is ready.
+        # Retry each message a few times with a gap so a session that comes up
+        # late still delivers.
+        res = bridge.send_group(jid, msg)
+        tries = 1
+        while not res.get("ok") and tries < attempts:
+            log.warning("msg %d/%d attempt %d/%d failed (%s); retrying in %ds",
+                        idx, len(messages), tries, attempts, res.get("detail"), gap)
+            time.sleep(gap)
+            tries += 1
+            res = bridge.send_group(jid, msg)
+        if not res.get("ok"):
+            # Abort on a message that fails all retries — sending the rest would
+            # produce a garbled partial list in the group. Alert and exit.
+            log.error("send failed at message %d/%d after %d attempt(s): %s",
+                      idx, len(messages), tries, res.get("detail"))
+            try:
+                notify.send(
+                    f"[ALERT] SHOP DEMAND: WhatsApp send failed at message "
+                    f"{idx}/{len(messages)} after {tries} attempt(s): "
+                    f"{res.get('detail')} ({sent} messages already sent).",
                     group=cfg.get("notifications", {}).get("group"))
-    except Exception:
-        pass
-    return 4
+            except Exception:
+                pass
+            return 4
+        sent += 1
+
+    log.info("SHOP DEMAND sent to %s as %d separate messages (%d products).",
+             jid, sent, len(needing))
+    print(f"[sent {sent} messages to {jid}]")
+    return 0
 
 
 if __name__ == "__main__":
