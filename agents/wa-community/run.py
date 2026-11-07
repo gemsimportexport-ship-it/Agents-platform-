@@ -197,8 +197,22 @@ def _mark_joined_detected(conn, cfg, bridge, cid, name, number, stats, logger,
     welcome_pending = bool(row and (row["notes"] or "").find("welcome pending") >= 0)
 
     if already_joined and not welcome_pending:
-        # already known joined AND already welcomed on a prior run — nothing to do.
+        # already known joined AND already welcomed (or backfilled) on a prior
+        # run — nothing to do.
         stats["already_in"] += 1
+        return sends_this_run
+
+    # Backfill mode: catching up members who joined days/weeks ago — a "welcome"
+    # makes no sense. Mark joined + stop all follow-ups WITHOUT sending anything
+    # and WITHOUT a "welcome pending" note, so no later run welcomes them either.
+    # Checked FIRST so it also clears a stale pending-welcome without re-sending.
+    if skip_welcome:
+        if not (already_joined and welcome_pending):
+            stats["joined_detected"] += 1
+            stats.setdefault("joined_detected_names", []).append(name)
+        cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                       manual_followup=False, notes="joined via roster (backfill, no welcome)")
+        logger.info("backfill: marked joined, no welcome: %s (%s)", name, number)
         return sends_this_run
 
     if already_joined and welcome_pending:
@@ -210,15 +224,6 @@ def _mark_joined_detected(conn, cfg, bridge, cid, name, number, stats, logger,
         stats["joined_detected"] += 1
         stats.setdefault("joined_detected_names", []).append(name)
         logger.info("detected joined via roster: %s (%s) — follow-ups stopped", name, number)
-
-    # Backfill mode: when catching up historical members who joined days/weeks
-    # ago, a "welcome" makes no sense. skip_welcome marks them joined (and stops
-    # all follow-ups) WITHOUT sending anything and WITHOUT leaving a "welcome
-    # pending" note, so no later run tries to welcome them either.
-    if skip_welcome:
-        cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
-                       manual_followup=False, notes="joined via roster (backfill, no welcome)")
-        return sends_this_run
 
     welcome_tpl = cfg.get("messages", {}).get("welcome")
     welcomed = False
