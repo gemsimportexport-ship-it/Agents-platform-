@@ -85,6 +85,60 @@ function jidForNumber(num) {
 }
 
 /**
+ * READ-ONLY diagnostic: this group's members in Communities arrive as @lid
+ * (hidden ids), not phone JIDs, so phone-number matching finds 0. Before
+ * committing to a resolve strategy, dump what this Baileys build actually
+ * exposes so we pick the RIGHT mechanism (no guessing):
+ *   - whether a participant object carries a phone (jid/phoneNumber field)
+ *   - whether sock.signalRepository.lidMapping + getLIDForPN exist, and
+ *   - for a sample customer number, what phone->LID resolves to (if anything).
+ * Sends nothing. Takes an optional `number` to probe phone->LID resolution.
+ */
+async function doLidProbe(sock, groupJid, number) {
+  const out = { op: 'lid-probe', group_jid: groupJid };
+  try {
+    // 1. raw shape of the first few participants (keys + a sample)
+    const md = await withTimeout(sock.groupMetadata(groupJid), 20000, `groupMetadata ${groupJid}`);
+    const parts = md.participants || [];
+    out.participant_total = parts.length;
+    out.sample_participants = parts.slice(0, 3).map((p) => ({ keys: Object.keys(p), value: p }));
+    out.linked_parent = md.linkedParent || null;
+
+    // 2. what LID-mapping API does this build expose?
+    const sr = sock.signalRepository || null;
+    out.has_signalRepository = !!sr;
+    const lm = sr && sr.lidMapping ? sr.lidMapping : null;
+    out.has_lidMapping = !!lm;
+    if (lm) out.lidMapping_methods = Object.getOwnPropertyNames(Object.getPrototypeOf(lm) || {})
+      .concat(Object.keys(lm));
+
+    // 3. for a sample number, try phone -> LID resolution each known way
+    if (number) {
+      const pn = jidForNumber(number);
+      out.probe_number = pn;
+      if (lm && typeof lm.getLIDForPN === 'function') {
+        try { out.getLIDForPN = await lm.getLIDForPN(pn); }
+        catch (e) { out.getLIDForPN_err = e.message; }
+      }
+      if (typeof sock.getLIDForPN === 'function') {
+        try { out.sock_getLIDForPN = await sock.getLIDForPN(pn); }
+        catch (e) { out.sock_getLIDForPN_err = e.message; }
+      }
+      // is the resolved LID (if any) actually in this group's roster?
+      const lidVal = (out.getLIDForPN || out.sock_getLIDForPN || '').toString();
+      if (lidVal) {
+        const bareLid = lidVal.split('@')[0].split(':')[0];
+        out.resolved_lid_in_roster =
+          parts.some((p) => (p.id || '').split('@')[0].split(':')[0] === bareLid);
+      }
+    }
+    return { ok: true, detail: `${parts.length} participants`, ...out };
+  } catch (e) {
+    return { ok: false, detail: e.message, ...out };
+  }
+}
+
+/**
  * Query ONE group's live metadata (more authoritative than the bulk list for
  * Community announce groups) and report whether THIS account is an admin, plus
  * the parent Community's admin list. Used to verify auto-add will work.
@@ -410,6 +464,7 @@ export function attachCommandDrainer(getSock, getReady) {
           else if (cmd.op === 'send-group') result = await doSendGroup(sock, cmd.group_jid, cmd.text);
           else if (cmd.op === 'list') result = await doListGroups(sock);
           else if (cmd.op === 'group-members') result = await doGroupMembers(sock, cmd.group_jid);
+          else if (cmd.op === 'lid-probe') result = await doLidProbe(sock, cmd.group_jid, cmd.number);
           else if (cmd.op === 'check-admin') result = await doCheckAdmin(sock, cmd.group_jid);
           else result = { ok: false, op: cmd.op, detail: 'unknown op' };
         } catch (e) {
