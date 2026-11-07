@@ -273,8 +273,12 @@ def _process_customer(conn, cfg, bridge, cid, name, number, src, first_date,
         return sends_this_run
 
     if not number:
-        stats["no_number"] += 1
-        stats["no_number_list"].append(name)
+        # A no-number customer is seen in BOTH the pending-retry pass and the
+        # new-invoice pass in the same run, so guard against double-counting:
+        # record the name (and increment the count) only once per run.
+        if name not in stats["no_number_list"]:
+            stats["no_number"] += 1
+            stats["no_number_list"].append(name)
         cdb.set_status(conn, cid, row["community_status"], notes="no WhatsApp number")
         return sends_this_run
 
