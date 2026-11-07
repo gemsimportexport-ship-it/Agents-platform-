@@ -67,3 +67,14 @@ class WaBridge:
         cmd = {"id": uuid.uuid4().hex, "op": "send", "number": number, "text": text}
         self._enqueue(cmd)
         return self._await_result(cmd["id"])
+
+    def fetch_group_members(self, group_jid):
+        """Read the Community group's LIVE member roster (READ-ONLY — sends
+        nothing). Returns the Baileys result dict:
+            {"ok": True, "op": "group-members", "numbers": ["9198..."], "lids": [...]}
+        or a timeout/error dict with ok=False. Used to detect customers who
+        joined via the invite link so follow-ups can stop immediately.
+        """
+        cmd = {"id": uuid.uuid4().hex, "op": "group-members", "group_jid": group_jid}
+        self._enqueue(cmd)
+        return self._await_result(cmd["id"])

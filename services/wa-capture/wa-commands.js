@@ -127,6 +127,61 @@ async function doCheckAdmin(sock, groupJid) {
   }
 }
 
+/**
+ * Read a group's LIVE participant list and return every member's phone number
+ * (bare digits, no @-suffix). For a Community ANNOUNCE group the real roster
+ * lives on the PARENT community, so we union this group's participants with the
+ * linked parent's. This is a READ-ONLY metadata fetch — it sends nothing, so it
+ * can never trip WhatsApp's anti-abuse (unlike 'add'). The wa-community agent
+ * calls this before every follow-up to detect members who joined via the invite
+ * link, so it can stop reminders immediately.
+ *
+ * Participants are addressed by phone JID (…@s.whatsapp.net) OR, in Communities,
+ * by a hidden LID (…@lid). A LID is NOT a phone number and cannot be matched to
+ * a customer's number, so we expose BOTH lists: `numbers` (matchable phone
+ * digits) and `lids` (hidden ids we could not resolve to a phone). The agent
+ * matches customers against `numbers`.
+ */
+async function doGroupMembers(sock, groupJid) {
+  if (!groupJid || !/@g\.us$/.test(String(groupJid))) {
+    return { ok: false, op: 'group-members', detail: `invalid group_jid: ${groupJid}` };
+  }
+  const numbers = new Set();
+  const lids = new Set();
+  const collect = (participants) => {
+    for (const p of participants || []) {
+      const id = p.id || '';
+      const bare = id.split('@')[0].split(':')[0];
+      if (id.endsWith('@lid')) {
+        if (bare) lids.add(bare);
+      } else {
+        const digits = bare.replace(/\D/g, '');
+        if (digits) numbers.add(digits);
+      }
+    }
+  };
+  try {
+    const md = await withTimeout(sock.groupMetadata(groupJid), 20000, `groupMetadata ${groupJid}`);
+    collect(md.participants);
+    const parentJid = md.linkedParent || null;
+    if (parentJid) {
+      try {
+        const pmd = await withTimeout(sock.groupMetadata(parentJid), 20000, `groupMetadata parent ${parentJid}`);
+        collect(pmd.participants);
+      } catch (e) { /* parent read best-effort; this group's roster still returned */ }
+    }
+    return {
+      ok: true, op: 'group-members',
+      group_jid: groupJid, parent_jid: parentJid,
+      count: numbers.size, lid_count: lids.size,
+      numbers: Array.from(numbers), lids: Array.from(lids),
+      detail: `${numbers.size} phone members (+${lids.size} lid-only)`,
+    };
+  } catch (e) {
+    return { ok: false, op: 'group-members', detail: e.message };
+  }
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Race a promise against a hard timeout so a hung WhatsApp call (e.g. an add
@@ -310,6 +365,10 @@ export function attachCommandDrainer(getSock, getReady) {
 
         const cap = readDayCap();
         const isAdd = cmd.op === 'add';
+        // 'group-members' / 'list' / 'check-admin' are READ-ONLY metadata reads:
+        // they send nothing, so they are exempt from the day cap, the inter-send
+        // gap and the add gate below. Only outbound ops (add/send/send-group)
+        // count as a "send".
         const isSend = cmd.op === 'add' || cmd.op === 'send' || cmd.op === 'send-group';
         // SAFETY GATE: 'add' is disabled unless WA_ADD_ENABLED=1. A privacy-blocked
         // add is the one operation that 401-logs-out the whole shared session and
@@ -350,6 +409,7 @@ export function attachCommandDrainer(getSock, getReady) {
           else if (cmd.op === 'send') result = await doSend(sock, cmd.number, cmd.text);
           else if (cmd.op === 'send-group') result = await doSendGroup(sock, cmd.group_jid, cmd.text);
           else if (cmd.op === 'list') result = await doListGroups(sock);
+          else if (cmd.op === 'group-members') result = await doGroupMembers(sock, cmd.group_jid);
           else if (cmd.op === 'check-admin') result = await doCheckAdmin(sock, cmd.group_jid);
           else result = { ok: false, op: cmd.op, detail: 'unknown op' };
         } catch (e) {

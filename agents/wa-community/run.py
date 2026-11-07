@@ -86,6 +86,18 @@ def build_report(stats, mode):
         "",
         f"Already in Community:\n{stats['already_in']}",
         "",
+        f"Newly Joined (detected via link/roster — follow-ups stopped):\n{stats.get('joined_detected', 0)}",
+    ]
+    jd = stats.get("joined_detected_names") or []
+    if jd:
+        lines.append("")
+        lines.append("Customers who joined (welcomed):")
+        for item in jd:
+            lines.append(f"- {item}")
+    lines += [
+        "",
+        f"Welcome Messages Sent:\n{stats.get('welcomes', 0)}",
+        "",
         f"New Members Added:\n{stats['added']}",
         "",
         f"Invitation Messages Sent:\n{stats['invites']}",
@@ -124,9 +136,111 @@ def manual_alert_text(name, phone):
     )
 
 
+def _fetch_member_set(bridge, add_group, live, logger):
+    """Fetch the Community's live member numbers ONCE per run.
+
+    Returns a set of normalized number strings, or None if the roster could not
+    be read (no group configured, Baileys timeout, or error). None means
+    "membership unknown this run" — callers must NOT treat that as "not a
+    member" (so a real member is never wrongly re-contacted or flagged manual on
+    a transient failure). An empty set means the group was read and is empty.
+    """
+    if not add_group:
+        logger.warning("no add_group_jid configured — cannot verify group membership this run")
+        return None
+    try:
+        res = bridge.fetch_group_members(add_group)
+    except Exception as e:
+        logger.warning("group-members fetch raised: %s — membership unknown this run", e)
+        return None
+    if not res.get("ok"):
+        logger.warning("group-members fetch failed (%s) — membership unknown this run",
+                       res.get("detail"))
+        return None
+    members = set()
+    for raw in res.get("numbers", []):
+        norm = zoho_mod.normalize_mobile(raw)
+        members.add(norm if norm else "".join(ch for ch in str(raw) if ch.isdigit()))
+    logger.info("live roster: %d phone members (+%d lid-only, unmatchable)",
+                len(members), res.get("lid_count", 0))
+    return members
+
+
+def _is_member(member_set, number):
+    """True only if the roster was read AND this number is in it. Unknown roster
+    (None) or no number -> False (caller then falls back to normal flow)."""
+    if member_set is None or not number:
+        return False
+    return number in member_set
+
+
+def _mark_joined_detected(conn, cfg, bridge, cid, name, number, stats, logger,
+                          live=False, sends_this_run=0, max_sends=10 ** 9):
+    """A customer found in the live roster (joined, possibly via invite link):
+    mark joined, stop every future follow-up, and never flag manual.
+
+    On the FIRST run this join is detected (status was not yet 'joined'), also:
+      - record the name in stats['joined_detected_names'] so the daily report
+        lists exactly who was newly detected as joined, and
+      - send a one-time thank-you / welcome WhatsApp message (live mode only),
+        guarded so it is sent once and never repeats on later runs.
+
+    Returns the (possibly incremented) sends_this_run counter.
+    """
+    row = cdb.get_customer(conn, cid)
+    already_joined = bool(row and row["community_status"] == "joined")
+    welcome_pending = bool(row and (row["notes"] or "").find("welcome pending") >= 0)
+
+    if already_joined and not welcome_pending:
+        # already known joined AND already welcomed on a prior run — nothing to do.
+        stats["already_in"] += 1
+        return sends_this_run
+
+    if already_joined and welcome_pending:
+        # joined on a prior run but the welcome never got out (timeout/fail) —
+        # retry the welcome only; do NOT re-count as a newly-detected join.
+        logger.info("retrying pending welcome for %s (%s)", name, number)
+    else:
+        # First time we see this customer in the roster -> newly detected join.
+        stats["joined_detected"] += 1
+        stats.setdefault("joined_detected_names", []).append(name)
+        logger.info("detected joined via roster: %s (%s) — follow-ups stopped", name, number)
+
+    welcome_tpl = cfg.get("messages", {}).get("welcome")
+    welcomed = False
+    if welcome_tpl and number and live and sends_this_run < max_sends:
+        try:
+            msg = welcome_tpl.format(name=name)
+            res = bridge.send_text(number, msg)
+            sends_this_run += 1
+            if res.get("ok"):
+                welcomed = True
+                stats["welcomes"] = stats.get("welcomes", 0) + 1
+                logger.info("welcome message sent to %s (%s)", name, number)
+            elif res.get("timeout"):
+                # Unknown delivery — still mark joined (follow-ups MUST stop), but
+                # record not-welcomed so a future run can retry the welcome once.
+                logger.warning("welcome TIMEOUT for %s (%s) — joined anyway, welcome will retry",
+                               name, number)
+            else:
+                logger.warning("welcome send failed %s: %s", number, res.get("detail"))
+        except Exception as e:
+            logger.warning("welcome send raised for %s: %s", number, e)
+    elif welcome_tpl and not live:
+        logger.info("[dry-run] would send welcome to %s (%s)", name, number)
+
+    # Status note records whether the welcome went out, so a timed-out/failed
+    # welcome can be retried on a later run (status stays 'joined' either way —
+    # membership detection must never be undone by a welcome-send hiccup).
+    note = "joined (welcomed)" if welcomed else "joined via roster (welcome pending)"
+    cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                   manual_followup=False, notes=note)
+    return sends_this_run
+
+
 def _process_customer(conn, cfg, bridge, cid, name, number, src, first_date,
                       live, attempt_add, add_group, link, stats,
-                      sends_this_run, max_sends):
+                      sends_this_run, max_sends, member_set):
     """Add-or-invite ONE customer. Shared by the pending-retry pass and the
     new-invoice pass so both behave identically. Returns the updated
     sends_this_run counter.
@@ -140,6 +254,18 @@ def _process_customer(conn, cfg, bridge, cid, name, number, src, first_date,
     # A customer the owner approved for skip is permanently out of the loop:
     # never add/invite it AND never list it as "chase manually" in the report.
     if row["community_status"] == "skipped":
+        return sends_this_run
+
+    # LIVE MEMBERSHIP CHECK — the fix. BEFORE any add/invite/reminder decision,
+    # if this number is in the group's live roster the customer has joined
+    # (directly OR via the invite link). Mark joined, stop all follow-ups, clear
+    # any manual flag, and send nothing — regardless of the stored status. This
+    # catches customers who were stuck in 'invited'/'manual' only because the
+    # old code never checked the real roster.
+    if _is_member(member_set, number):
+        sends_this_run = _mark_joined_detected(
+            conn, cfg, bridge, cid, name, number, stats, log,
+            live=live, sends_this_run=sends_this_run, max_sends=max_sends)
         return sends_this_run
 
     if row["community_status"] == "joined":
@@ -240,9 +366,22 @@ def run(mode):
 
     stats = {"invoices": 0, "unique_customers": 0, "already_in": 0, "added": 0,
              "invites": 0, "reminders": {}, "manual": 0, "no_number": 0,
-             "no_number_list": [], "errors": 0}
+             "no_number_list": [], "errors": 0, "joined_detected": 0,
+             "joined_detected_names": [], "welcomes": 0}
     sends_this_run = 0
     max_sends = cfg["whatsapp"].get("max_sends_per_run", 150)
+
+    # ---- fetch the LIVE Community roster ONCE per run ----
+    # The single source of truth for "is this customer in the group". It is read
+    # from WhatsApp fresh every run (READ-ONLY — sends nothing), so a customer who
+    # joined via the invite link since the last run is detected and their
+    # follow-ups stop immediately. Membership is checked against THIS set in the
+    # pending pass, the new-invoice pass, the reminder pass AND before any manual
+    # flag — so a member is never re-invited, re-reminded, or wrongly flagged.
+    # member_set is None (not empty) when the roster could not be fetched, so we
+    # can tell "definitely not a member" from "unknown this run" and never mark a
+    # real member as manual on a transient failure.
+    member_set = _fetch_member_set(bridge, add_group, live, log)
 
     # ---- 1. Zoho: fetch invoices since high-water mark ----
     try:
@@ -310,7 +449,7 @@ def run(mode):
             sends_this_run = _process_customer(
                 conn, cfg, bridge, pcid, name, number, src,
                 prow["first_invoice_date"], live, attempt_add, add_group,
-                link, stats, sends_this_run, max_sends)
+                link, stats, sends_this_run, max_sends, member_set)
             if sends_this_run > before:
                 retried += 1
         except Exception as e:
@@ -327,7 +466,7 @@ def run(mode):
             sends_this_run = _process_customer(
                 conn, cfg, bridge, cid, name, number, src,
                 meta["first_date"], live, attempt_add, add_group,
-                link, stats, sends_this_run, max_sends)
+                link, stats, sends_this_run, max_sends, member_set)
         except Exception as e:
             stats["errors"] += 1
             log.exception("customer %s failed: %s", cid, e)
@@ -338,13 +477,25 @@ def run(mode):
     max_rem = rem_cfg.get("max_reminders", 7)
     for row in cdb.customers_awaiting_reminder(conn):
         try:
+            # LIVE MEMBERSHIP CHECK before EACH reminder — if the customer joined
+            # (directly or via the invite link) since the last run, stop now:
+            # mark joined, no reminder, never flag manual.
+            if _is_member(member_set, row["mobile"]):
+                sends_this_run = _mark_joined_detected(
+                    conn, cfg, bridge, row["customer_id"], row["customer_name"],
+                    row["mobile"], stats, log,
+                    live=live, sends_this_run=sends_this_run, max_sends=max_sends)
+                continue
             # spacing: don't double-send within the day
             if _hours_since(row["last_reminder_date"] or row["invite_sent_date"]) < min_gap:
                 continue
             next_n = (row["reminder_count"] or 0) + 1
             if next_n > max_rem:
-                # already past limit without flag — flag now
-                _flag_manual(conn, cfg, row, live, stats)
+                # already past limit without flag — flag now (only after confirming
+                # above that they are NOT in the roster)
+                sends_this_run = _flag_manual(
+                    conn, cfg, row, live, stats, member_set,
+                    bridge=bridge, sends_this_run=sends_this_run, max_sends=max_sends)
                 continue
 
             msg = cfg["messages"]["reminder"].format(
@@ -372,8 +523,10 @@ def run(mode):
 
             # after the LAST reminder, flag manual + alert
             if live and next_n >= max_rem:
-                _flag_manual(conn, cfg, cdb.get_customer(conn, row["customer_id"]),
-                             live, stats)
+                sends_this_run = _flag_manual(
+                    conn, cfg, cdb.get_customer(conn, row["customer_id"]),
+                    live, stats, member_set,
+                    bridge=bridge, sends_this_run=sends_this_run, max_sends=max_sends)
         except Exception as e:
             stats["errors"] += 1
             log.exception("reminder for %s failed: %s", row["customer_id"], e)
@@ -395,15 +548,26 @@ def run(mode):
     return {"stats": stats, "report": report}
 
 
-def _flag_manual(conn, cfg, row, live, stats):
+def _flag_manual(conn, cfg, row, live, stats, member_set=None,
+                 bridge=None, sends_this_run=0, max_sends=10 ** 9):
     if row["manual_followup"]:
-        return
+        return sends_this_run
+    # FINAL safety net: never flag a customer who is actually in the group. If the
+    # live roster was read this run and this number is in it, they joined — mark
+    # joined (+ welcome) instead of raising a false "Manual Follow-up Required".
+    if _is_member(member_set, row["mobile"]):
+        sends_this_run = _mark_joined_detected(
+            conn, cfg, bridge, row["customer_id"], row["customer_name"],
+            row["mobile"], stats, log,
+            live=live, sends_this_run=sends_this_run, max_sends=max_sends)
+        return sends_this_run
     cdb.set_status(conn, row["customer_id"], "manual", manual_followup=True,
                    manual_flagged_date=_now_iso(), notes="7 reminders, not joined")
     stats["manual"] += 1
     notify.send(manual_alert_text(row["customer_name"], row["mobile"]),
                 group=cfg["notifications"]["group"])
     log.info("flagged manual follow-up: %s (%s)", row["customer_name"], row["mobile"])
+    return sends_this_run
 
 
 def _persist_report(report, run_id):

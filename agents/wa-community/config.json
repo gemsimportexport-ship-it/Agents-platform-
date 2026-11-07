@@ -38,7 +38,8 @@
 
   "messages": {
     "invite": "Hello {name},\nThank you for shopping with us.\n\nTo receive:\n- Latest product launches\n- Price updates\n- Stock availability\n- Exclusive dealer offers\n- Important business announcements\n\nPlease join our official WhatsApp Community using the link below:\n{link}\n\nThank you.",
-    "reminder": "Hello {name},\nReminder {n}: You haven't joined our official WhatsApp Community yet.\n\nJoin to get price updates, stock availability and exclusive dealer offers:\n{link}\n\nThank you."
+    "reminder": "Hello {name},\nReminder {n}: You haven't joined our official WhatsApp Community yet.\n\nJoin to get price updates, stock availability and exclusive dealer offers:\n{link}\n\nThank you.",
+    "welcome": "Hello {name},\nThank you for joining our official WhatsApp Community! 🙏\n\nYou'll now receive our latest product launches, price updates, stock availability and exclusive dealer offers here.\n\nWe're glad to have you with us."
   },
 
   "notifications": {
