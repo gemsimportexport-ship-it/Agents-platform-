@@ -202,16 +202,23 @@ async function doGroupMembers(sock, groupJid) {
   }
   const numbers = new Set();
   const lids = new Set();
+  // In a Community the participant's `id` is the hidden @lid, but the real phone
+  // number is carried alongside in `p.jid` (…@s.whatsapp.net). Earlier we only
+  // read `id`, so every member looked like an unmatchable LID. Prefer `jid`
+  // (and `phoneNumber`, used by some Baileys builds); fall back to `id` only
+  // when it is itself a phone JID. A member with no phone JID anywhere is
+  // recorded as an (unmatchable) LID so the caller still sees the true count.
   const collect = (participants) => {
     for (const p of participants || []) {
-      const id = p.id || '';
-      const bare = id.split('@')[0].split(':')[0];
-      if (id.endsWith('@lid')) {
-        if (bare) lids.add(bare);
-      } else {
-        const digits = bare.replace(/\D/g, '');
-        if (digits) numbers.add(digits);
+      const phoneSrc = [p.jid, p.phoneNumber, p.id]
+        .find((v) => v && !String(v).endsWith('@lid'));
+      if (phoneSrc) {
+        const digits = String(phoneSrc).split('@')[0].split(':')[0].replace(/\D/g, '');
+        if (digits) { numbers.add(digits); continue; }
       }
+      const lidSrc = p.lid || p.id || '';
+      const bareLid = String(lidSrc).split('@')[0].split(':')[0];
+      if (bareLid) lids.add(bareLid);
     }
   };
   try {
