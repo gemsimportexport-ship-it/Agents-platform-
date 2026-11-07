@@ -91,7 +91,11 @@ def build_report(stats, mode):
     jd = stats.get("joined_detected_names") or []
     if jd:
         lines.append("")
-        lines.append("Customers who joined (welcomed):")
+        # Heading reflects whether welcomes actually went out this run (a backfill
+        # run marks them joined but sends no welcome).
+        heading = "Customers who joined (welcomed):" if stats.get("welcomes", 0) \
+            else "Customers who joined (follow-ups stopped):"
+        lines.append(heading)
         for item in jd:
             lines.append(f"- {item}")
     lines += [
@@ -175,7 +179,8 @@ def _is_member(member_set, number):
 
 
 def _mark_joined_detected(conn, cfg, bridge, cid, name, number, stats, logger,
-                          live=False, sends_this_run=0, max_sends=10 ** 9):
+                          live=False, sends_this_run=0, max_sends=10 ** 9,
+                          skip_welcome=False):
     """A customer found in the live roster (joined, possibly via invite link):
     mark joined, stop every future follow-up, and never flag manual.
 
@@ -205,6 +210,15 @@ def _mark_joined_detected(conn, cfg, bridge, cid, name, number, stats, logger,
         stats["joined_detected"] += 1
         stats.setdefault("joined_detected_names", []).append(name)
         logger.info("detected joined via roster: %s (%s) — follow-ups stopped", name, number)
+
+    # Backfill mode: when catching up historical members who joined days/weeks
+    # ago, a "welcome" makes no sense. skip_welcome marks them joined (and stops
+    # all follow-ups) WITHOUT sending anything and WITHOUT leaving a "welcome
+    # pending" note, so no later run tries to welcome them either.
+    if skip_welcome:
+        cdb.set_status(conn, cid, "joined", joined_date=_now_iso(),
+                       manual_followup=False, notes="joined via roster (backfill, no welcome)")
+        return sends_this_run
 
     welcome_tpl = cfg.get("messages", {}).get("welcome")
     welcomed = False
@@ -240,7 +254,7 @@ def _mark_joined_detected(conn, cfg, bridge, cid, name, number, stats, logger,
 
 def _process_customer(conn, cfg, bridge, cid, name, number, src, first_date,
                       live, attempt_add, add_group, link, stats,
-                      sends_this_run, max_sends, member_set):
+                      sends_this_run, max_sends, member_set, skip_welcome=False):
     """Add-or-invite ONE customer. Shared by the pending-retry pass and the
     new-invoice pass so both behave identically. Returns the updated
     sends_this_run counter.
@@ -265,7 +279,8 @@ def _process_customer(conn, cfg, bridge, cid, name, number, src, first_date,
     if _is_member(member_set, number):
         sends_this_run = _mark_joined_detected(
             conn, cfg, bridge, cid, name, number, stats, log,
-            live=live, sends_this_run=sends_this_run, max_sends=max_sends)
+            live=live, sends_this_run=sends_this_run, max_sends=max_sends,
+            skip_welcome=skip_welcome)
         return sends_this_run
 
     if row["community_status"] == "joined":
@@ -355,6 +370,10 @@ def run(mode):
     cfg = _cfg()
     emergency = bool(cfg["run"].get("emergency_stop"))
     live = (mode == "live") and not emergency
+    # One-off backfill switch: mark already-present members joined + stop their
+    # follow-ups, but DON'T send a welcome (they joined days/weeks ago). Normal
+    # runs omit the flag, so genuinely-new joins still get welcomed.
+    skip_welcome = "--skip-welcome" in sys.argv
     cc = cfg["whatsapp"].get("country_code", "91")
     link = cfg["community"].get("invite_link", "")
     add_group = cfg["community"].get("add_group_jid", "")
@@ -453,7 +472,8 @@ def run(mode):
             sends_this_run = _process_customer(
                 conn, cfg, bridge, pcid, name, number, src,
                 prow["first_invoice_date"], live, attempt_add, add_group,
-                link, stats, sends_this_run, max_sends, member_set)
+                link, stats, sends_this_run, max_sends, member_set,
+                skip_welcome=skip_welcome)
             if sends_this_run > before:
                 retried += 1
         except Exception as e:
@@ -470,7 +490,8 @@ def run(mode):
             sends_this_run = _process_customer(
                 conn, cfg, bridge, cid, name, number, src,
                 meta["first_date"], live, attempt_add, add_group,
-                link, stats, sends_this_run, max_sends, member_set)
+                link, stats, sends_this_run, max_sends, member_set,
+                skip_welcome=skip_welcome)
         except Exception as e:
             stats["errors"] += 1
             log.exception("customer %s failed: %s", cid, e)
@@ -488,7 +509,8 @@ def run(mode):
                 sends_this_run = _mark_joined_detected(
                     conn, cfg, bridge, row["customer_id"], row["customer_name"],
                     row["mobile"], stats, log,
-                    live=live, sends_this_run=sends_this_run, max_sends=max_sends)
+                    live=live, sends_this_run=sends_this_run, max_sends=max_sends,
+                    skip_welcome=skip_welcome)
                 continue
             # spacing: don't double-send within the day
             if _hours_since(row["last_reminder_date"] or row["invite_sent_date"]) < min_gap:
@@ -499,7 +521,8 @@ def run(mode):
                 # above that they are NOT in the roster)
                 sends_this_run = _flag_manual(
                     conn, cfg, row, live, stats, member_set,
-                    bridge=bridge, sends_this_run=sends_this_run, max_sends=max_sends)
+                    bridge=bridge, sends_this_run=sends_this_run, max_sends=max_sends,
+                    skip_welcome=skip_welcome)
                 continue
 
             msg = cfg["messages"]["reminder"].format(
@@ -530,7 +553,8 @@ def run(mode):
                 sends_this_run = _flag_manual(
                     conn, cfg, cdb.get_customer(conn, row["customer_id"]),
                     live, stats, member_set,
-                    bridge=bridge, sends_this_run=sends_this_run, max_sends=max_sends)
+                    bridge=bridge, sends_this_run=sends_this_run, max_sends=max_sends,
+                    skip_welcome=skip_welcome)
         except Exception as e:
             stats["errors"] += 1
             log.exception("reminder for %s failed: %s", row["customer_id"], e)
@@ -553,7 +577,8 @@ def run(mode):
 
 
 def _flag_manual(conn, cfg, row, live, stats, member_set=None,
-                 bridge=None, sends_this_run=0, max_sends=10 ** 9):
+                 bridge=None, sends_this_run=0, max_sends=10 ** 9,
+                 skip_welcome=False):
     if row["manual_followup"]:
         return sends_this_run
     # FINAL safety net: never flag a customer who is actually in the group. If the
@@ -563,7 +588,8 @@ def _flag_manual(conn, cfg, row, live, stats, member_set=None,
         sends_this_run = _mark_joined_detected(
             conn, cfg, bridge, row["customer_id"], row["customer_name"],
             row["mobile"], stats, log,
-            live=live, sends_this_run=sends_this_run, max_sends=max_sends)
+            live=live, sends_this_run=sends_this_run, max_sends=max_sends,
+            skip_welcome=skip_welcome)
         return sends_this_run
     cdb.set_status(conn, row["customer_id"], "manual", manual_followup=True,
                    manual_flagged_date=_now_iso(), notes="7 reminders, not joined")
