@@ -19,9 +19,19 @@ class Report:
         rc = cfg["report"]
         exclude = {s.lower() for s in rc.get("exclude_statuses", ["draft", "void"])}
         raw = client.fetch_invoices(start, end, cfg["zoho"].get("invoice_page_size", 200))
-        return self.aggregate(raw, start, end, exclude,
+        data = self.aggregate(raw, start, end, exclude,
                               rc.get("unassigned_label", "NO SALES PERSON"),
                               rc.get("uppercase_names", True))
+        counts = {}
+        for inv in raw:
+            s = str(inv.get("status", "")).lower()
+            counts[s] = counts.get(s, 0) + 1
+        data["fetched"] = len(raw)
+        data["status_counts"] = counts
+        data["sample"] = {k: raw[0].get(k) for k in
+                          ("invoice_number", "date", "status", "total",
+                           "salesperson_name", "salesperson_id")} if raw else None
+        return data
 
     @staticmethod
     def aggregate(invoices, start, end, exclude_statuses, unassigned_label, uppercase=True):

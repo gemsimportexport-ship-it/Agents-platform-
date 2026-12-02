@@ -207,6 +207,11 @@ def main(argv=None):
         alert_admin(cfg, f"[ALERT] Daily Sales report FAILED for {start}: {e}")
         sys.exit(2)
 
+    log.info("zoho returned %s invoices, statuses=%s, used=%s, skipped=%s",
+             data.get("fetched"), data.get("status_counts"),
+             data["invoice_count"], data["skipped"])
+    if data.get("sample"):
+        log.info("first invoice: %s", data["sample"])
     text = report.render(data, cfg)
     print("\n" + "=" * 50 + "\n" + text + "\n" + "=" * 50 + "\n")
     summary = {"key": key, "mode": mode, "invoices": data["invoice_count"],
