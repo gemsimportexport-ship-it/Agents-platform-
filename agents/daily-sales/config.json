@@ -19,7 +19,7 @@
     "_comment": "Existing wa-capture bridge files. Set target_group_jid (run: python run.py --discover-group). If empty, the group is looked up by target_group_name each run.",
     "commands_file": "C:\\agents\\agents\\wa-community\\data\\wa_commands.jsonl",
     "results_file": "C:\\agents\\agents\\wa-community\\data\\wa_results.jsonl",
-    "target_group_name": "DAILY SALES",
+    "target_group_name": "Daily Sales Performance",
     "target_group_jid": "",
     "result_wait_secs": 120,
     "send_retries": 3,
