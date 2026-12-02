@@ -55,6 +55,15 @@
       "enabled": false,
       "mem_cap_mb": 250,
       "description": "Daily after business hours: scan today's Zoho invoices, run adaptive learning low-stock model, post ONE consolidated SHOP DEMAND list to the SHOP DEMAND WhatsApp group (reuses Baileys wa-capture session). Starts dry-run + disabled; enable after group-JID discovery and a dry-run check."
+    },
+    {
+      "name": "daily-sales",
+      "type": "scheduled",
+      "entrypoint": "agents.daily-sales.run:main",
+      "schedule": "59 11 * * *",
+      "enabled": false,
+      "mem_cap_mb": 200,
+      "description": "Daily 11:59 AM IST: yesterday's sales person-wise report from Zoho Books (amounts shown /100) posted to a WhatsApp group via the existing Baileys wa-capture session. Triggered by Windows Task agents-daily-sales (deploy/install_daily_sales_task.ps1). Starts dry-run + disabled; enable after a dry-run check and group JID setup."
     }
   ]
 }

@@ -1,0 +1,54 @@
+{
+  "_comment": "Daily Sales (sales person-wise) report. Zoho Books -> existing Baileys WhatsApp session. Everything tunable is here.",
+  "schedule": {
+    "_comment": "Documentation of the intended run time. The actual trigger is the Windows Task (deploy/install_daily_sales_task.ps1) and platform/registry.json. report_date_offset_days: 1 = yesterday, 0 = today.",
+    "time": "11:59",
+    "timezone": "Asia/Kolkata",
+    "report_date_offset_days": 1
+  },
+  "zoho": {
+    "_comment": "Same credentials file as the other agents. organization_id: leave empty to use the one in the credentials file, or set it to override.",
+    "credentials_path": "C:\\agents\\agents\\cp-auto-update\\config\\zoho_credentials.json",
+    "organization_id": "",
+    "invoice_page_size": 200,
+    "http_timeout_secs": 90,
+    "http_retries": 4,
+    "http_backoff_secs": 5
+  },
+  "whatsapp": {
+    "_comment": "Existing wa-capture bridge files. Set target_group_jid (run: python run.py --discover-group). If empty, the group is looked up by target_group_name each run.",
+    "commands_file": "C:\\agents\\agents\\wa-community\\data\\wa_commands.jsonl",
+    "results_file": "C:\\agents\\agents\\wa-community\\data\\wa_results.jsonl",
+    "target_group_name": "DAILY SALES",
+    "target_group_jid": "",
+    "result_wait_secs": 120,
+    "send_retries": 3,
+    "send_retry_gap_secs": 30
+  },
+  "report": {
+    "name": "salesperson_sales",
+    "period": "daily",
+    "exclude_statuses": ["draft", "void"],
+    "display_divisor": 100,
+    "uppercase_names": true,
+    "unassigned_label": "NO SALES PERSON"
+  },
+  "message": {
+    "title": "\ud83d\udcca *Yesterday Sales Report*",
+    "show_invoice_count": false,
+    "empty_text": "No sales recorded.",
+    "footer": "Generated Automatically from Zoho Books"
+  },
+  "notifications": {
+    "_comment": "Admin alert group (Telegram, existing shared.notify).",
+    "group": "cp-auto-update"
+  },
+  "run": {
+    "_comment": "mode: dry-run (print only) | live (send). Starts in dry-run; switch to live after checking one dry-run. report_retries: whole fetch retried this many times, report_retry_gap_secs apart.",
+    "mode": "dry-run",
+    "send_when_empty": true,
+    "report_retries": 3,
+    "report_retry_gap_secs": 60,
+    "emergency_stop": false
+  }
+}
