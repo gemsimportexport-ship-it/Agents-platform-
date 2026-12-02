@@ -20,7 +20,7 @@
     "commands_file": "C:\\agents\\agents\\wa-community\\data\\wa_commands.jsonl",
     "results_file": "C:\\agents\\agents\\wa-community\\data\\wa_results.jsonl",
     "target_group_name": "Daily Sales Performance",
-    "target_group_jid": "",
+    "target_group_jid": "120363408156827845@g.us",
     "result_wait_secs": 120,
     "send_retries": 3,
     "send_retry_gap_secs": 30
