@@ -302,9 +302,9 @@ def main():
         except Exception as e:
             log.warning("send_at ignored (%s)", e)
 
-    # Queue ALL messages at once; the drainer sends them in order, ~1s apart.
+    # Queue ALL messages at once; the drainer sends them in order, ~5-8s apart (random).
     results = bridge.send_group_batch(jid, messages,
-                                      total_wait_secs=int(wc.get("batch_wait_secs", 300)))
+                                      total_wait_secs=int(wc.get("batch_wait_secs", 900)))
     tries = 1
     while tries < attempts and any(not r.get("ok") for r in results):
         failed = [i for i, r in enumerate(results) if not r.get("ok")]
@@ -314,7 +314,7 @@ def main():
         time.sleep(gap)
         tries += 1
         retry = bridge.send_group_batch(jid, [messages[i] for i in failed],
-                                        total_wait_secs=int(wc.get("batch_wait_secs", 300)))
+                                        total_wait_secs=int(wc.get("batch_wait_secs", 900)))
         for i, r in zip(failed, retry):
             results[i] = r
     sent = sum(1 for r in results if r.get("ok"))

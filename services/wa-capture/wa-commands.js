@@ -35,7 +35,10 @@ const SENT_MARKER = path.join(AGENT_DIR, 'data', 'wa_commands.cursor');
 const DAYCAP_FILE = path.join(AGENT_DIR, 'data', 'wa_daycap.json');
 const SEND_GAP_MS = parseInt(process.env.WA_SEND_GAP_MS || '8000', 10);
 // Group sends (shop-demand burst) use a short gap; adds/DM sends keep SEND_GAP_MS.
-const GROUP_GAP_MS = parseInt(process.env.WA_GROUP_GAP_MS || '1000', 10);
+// Random gap per group send (uniform between MIN and MAX) so the timing has no fixed rhythm.
+const GROUP_GAP_MIN_MS = parseInt(process.env.WA_GROUP_GAP_MIN_MS || '5000', 10);
+const GROUP_GAP_MAX_MS = parseInt(process.env.WA_GROUP_GAP_MAX_MS || '8000', 10);
+const groupGap = () => GROUP_GAP_MIN_MS + Math.floor(Math.random() * (GROUP_GAP_MAX_MS - GROUP_GAP_MIN_MS + 1));
 const DRAIN_TICK_MS = parseInt(process.env.WA_DRAIN_TICK_MS || '1000', 10);
 const MAX_PER_DAY = parseInt(process.env.WA_MAX_SENDS_PER_DAY || '400', 10);
 // 'add' (group member add) is the SINGLE most ban-prone WhatsApp operation — a
@@ -505,7 +508,7 @@ export function attachCommandDrainer(getSock, getReady) {
         // loop body breaks the pass until that time, enforcing the gap across
         // ticks without ever holding `busy` for the duration.
         if (isAdd) nextSendAllowedAt = Date.now() + ADD_GAP_MS;
-        else if (cmd.op === 'send-group') nextSendAllowedAt = Date.now() + GROUP_GAP_MS;
+        else if (cmd.op === 'send-group') nextSendAllowedAt = Date.now() + groupGap();
         else if (isSend) nextSendAllowedAt = Date.now() + SEND_GAP_MS;
       }
     } catch (e) {
