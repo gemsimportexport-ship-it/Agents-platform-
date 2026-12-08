@@ -68,6 +68,38 @@ class WaBridge:
         self._enqueue(cmd)
         return self._await_result(cmd["id"])
 
+    def send_group_batch(self, group_jid, texts, total_wait_secs=300):
+        """Enqueue ALL messages at once (file order = send order), then collect
+        results. Returns a list of result dicts, same order as texts."""
+        cmds = [{"id": uuid.uuid4().hex, "op": "send-group",
+                 "group_jid": group_jid, "text": t} for t in texts]
+        with open(self.commands_file, "a", encoding="utf-8") as f:
+            for c in cmds:
+                f.write(json.dumps(c, ensure_ascii=False) + "\n")
+        pending = {c["id"]: i for i, c in enumerate(cmds)}
+        out = [None] * len(cmds)
+        deadline = time.time() + total_wait_secs
+        while pending and time.time() < deadline:
+            try:
+                with open(self.results_file, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            r = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        i = pending.get(r.get("id"))
+                        if i is not None:
+                            out[i] = r
+                            del pending[r["id"]]
+            except FileNotFoundError:
+                pass
+            if pending:
+                time.sleep(1)
+        for cid, i in pending.items():
+            out[i] = {"id": cid, "ok": False, "timeout": True,
+                      "detail": "timeout waiting for Baileys result"}
+        return out
+
     def list_groups(self):
         """One-time discovery: dump every group the account is in (jid + subject)."""
         cmd = {"id": uuid.uuid4().hex, "op": "list"}

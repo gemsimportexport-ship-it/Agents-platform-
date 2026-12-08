@@ -284,35 +284,51 @@ def main():
 
     attempts = max(1, int(wc.get("send_retries", 3)))
     gap = max(0, int(wc.get("send_retry_gap_secs", 20)))
-    sent = 0
-    for idx, msg in enumerate(messages, start=1):
-        # The wa-capture session can be mid-reconnect at the scheduled run time
-        # (e.g. 11 PM), so an early send may time out before the socket is ready.
-        # Retry each message a few times with a gap so a session that comes up
-        # late still delivers.
-        res = bridge.send_group(jid, msg)
-        tries = 1
-        while not res.get("ok") and tries < attempts:
-            log.warning("msg %d/%d attempt %d/%d failed (%s); retrying in %ds",
-                        idx, len(messages), tries, attempts, res.get("detail"), gap)
-            time.sleep(gap)
-            tries += 1
-            res = bridge.send_group(jid, msg)
-        if not res.get("ok"):
-            # Abort on a message that fails all retries — sending the rest would
-            # produce a garbled partial list in the group. Alert and exit.
-            log.error("send failed at message %d/%d after %d attempt(s): %s",
-                      idx, len(messages), tries, res.get("detail"))
-            try:
-                notify.send(
-                    f"[ALERT] SHOP DEMAND: WhatsApp send failed at message "
-                    f"{idx}/{len(messages)} after {tries} attempt(s): "
-                    f"{res.get('detail')} ({sent} messages already sent).",
-                    group=cfg.get("notifications", {}).get("group"))
-            except Exception:
-                pass
-            return 4
-        sent += 1
+
+    # Analysis is done. Hold the list until send_at (e.g. "23:00:00") so the
+    # whole burst lands right at that time. Only waits if send_at is at most
+    # send_at_max_wait_secs away, so a manual afternoon run is not delayed.
+    send_at = (wc.get("send_at", "23:00:00") or "").strip()
+    if send_at:
+        try:
+            hh, mm, *ss = [int(x) for x in send_at.split(":")]
+            now = datetime.now()
+            target = now.replace(hour=hh, minute=mm, second=(ss[0] if ss else 0), microsecond=0)
+            wait = (target - now).total_seconds()
+            if 0 < wait <= int(wc.get("send_at_max_wait_secs", 1800)):
+                log.info("analysis done; holding %d messages until %s (%.0fs)",
+                         len(messages), send_at, wait)
+                time.sleep(wait)
+        except Exception as e:
+            log.warning("send_at ignored (%s)", e)
+
+    # Queue ALL messages at once; the drainer sends them in order, ~1s apart.
+    results = bridge.send_group_batch(jid, messages,
+                                      total_wait_secs=int(wc.get("batch_wait_secs", 300)))
+    tries = 1
+    while tries < attempts and any(not r.get("ok") for r in results):
+        failed = [i for i, r in enumerate(results) if not r.get("ok")]
+        log.warning("%d/%d messages failed (%s); retry %d/%d in %ds",
+                    len(failed), len(messages), results[failed[0]].get("detail"),
+                    tries, attempts, gap)
+        time.sleep(gap)
+        tries += 1
+        retry = bridge.send_group_batch(jid, [messages[i] for i in failed],
+                                        total_wait_secs=int(wc.get("batch_wait_secs", 300)))
+        for i, r in zip(failed, retry):
+            results[i] = r
+    sent = sum(1 for r in results if r.get("ok"))
+    if sent < len(messages):
+        first = next(i for i, r in enumerate(results) if not r.get("ok"))
+        log.error("send incomplete: %d/%d sent; first failure at %d: %s",
+                  sent, len(messages), first + 1, results[first].get("detail"))
+        try:
+            notify.send(f"[ALERT] SHOP DEMAND: only {sent}/{len(messages)} messages sent. "
+                        f"First failure at message {first + 1}: {results[first].get('detail')}",
+                        group=cfg.get("notifications", {}).get("group"))
+        except Exception:
+            pass
+        return 4
 
     log.info("SHOP DEMAND sent to %s as %d separate messages (%d products).",
              jid, sent, len(needing))
