@@ -1,0 +1,22 @@
+# Files that live only on the VPS. Never commit these.
+
+# WhatsApp login, its backups and diagnostics (secret)
+auth/
+auth-backup/
+auth-skm-backup-*/
+auth_diag/
+
+# http-enqueue token (secret)
+enqueue.token
+
+# Runtime data
+msg-store/
+invoice_group_map.json
+group_create_state.json
+group_create_config.json
+
+# Logs and hand-made backups
+*.log
+*.bak
+*.bak-*
+*.bak2

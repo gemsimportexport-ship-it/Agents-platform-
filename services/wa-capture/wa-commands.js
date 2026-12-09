@@ -1,5 +1,5 @@
 /**
- * wa-commands.js — execute Community add/send commands on the LIVE Baileys socket.
+ * wa-commands.js -- execute Community add/send commands on the LIVE Baileys socket.
  *
  * The wa-community Python agent appends JSON command lines to COMMANDS_FILE; this
  * drainer (running INSIDE the existing wa-capture process, sharing its one socket
@@ -13,7 +13,7 @@
  * Result : {"id","ok":bool,"op","detail","code"?}
  *
  * A per-run day cap + inter-send gap are enforced here (the last-resort choke
- * point) so no bug can flood WhatsApp and risk a ban — independent of the agent.
+ * point) so no bug can flood WhatsApp and risk a ban -- independent of the agent.
  *
  * Env:
  *   WA_COMMUNITY_DIR     agent dir (default ../../agents/wa-community relative to this file)
@@ -25,6 +25,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { extraOps } from './wa-extra-ops.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AGENT_DIR = process.env.WA_COMMUNITY_DIR
@@ -41,14 +42,14 @@ const GROUP_GAP_MAX_MS = parseInt(process.env.WA_GROUP_GAP_MAX_MS || '8000', 10)
 const groupGap = () => GROUP_GAP_MIN_MS + Math.floor(Math.random() * (GROUP_GAP_MAX_MS - GROUP_GAP_MIN_MS + 1));
 const DRAIN_TICK_MS = parseInt(process.env.WA_DRAIN_TICK_MS || '1000', 10);
 const MAX_PER_DAY = parseInt(process.env.WA_MAX_SENDS_PER_DAY || '400', 10);
-// 'add' (group member add) is the SINGLE most ban-prone WhatsApp operation — a
+// 'add' (group member add) is the SINGLE most ban-prone WhatsApp operation -- a
 // burst of adds is what provoked the 401 logout. Throttle it far harder than a
 // normal message: a long inter-add gap and a small daily add cap. Plain sends
 // (shop-demand list, bank-receipts replies) keep the fast 8s gap / 400 cap.
 const ADD_GAP_MS = parseInt(process.env.WA_ADD_GAP_MS || '90000', 10);   // 90s between adds
 const MAX_ADDS_PER_DAY = parseInt(process.env.WA_MAX_ADDS_PER_DAY || '15', 10);
 // 'add' is DISABLED by default. A single privacy-blocked add (status 401/403) is
-// what kicks the WHOLE shared session (401 loggedOut) — which then wipes auth and
+// what kicks the WHOLE shared session (401 loggedOut) -- which then wipes auth and
 // forces a fresh QR. That one operation is the entire cause of the "re-scan every
 // time" pain. So an 'add' command is NOT executed unless the operator explicitly
 // opts in with WA_ADD_ENABLED=1. When disabled, the add is acknowledged with a
@@ -151,7 +152,7 @@ async function doLidProbe(sock, groupJid, number) {
  */
 async function doCheckAdmin(sock, groupJid) {
   // The bot is addressed by TWO identities: its phone JID and its LID (hidden id
-  // used in Communities). Match on both — Community admins appear as @lid.
+  // used in Communities). Match on both -- Community admins appear as @lid.
   const uid = (sock.user && sock.user.id) ? sock.user.id : '';
   const ulid = (sock.user && sock.user.lid) ? sock.user.lid : '';
   const mePhone = uid.split(':')[0].split('@')[0];
@@ -191,13 +192,13 @@ async function doCheckAdmin(sock, groupJid) {
  * Read a group's LIVE participant list and return every member's phone number
  * (bare digits, no @-suffix). For a Community ANNOUNCE group the real roster
  * lives on the PARENT community, so we union this group's participants with the
- * linked parent's. This is a READ-ONLY metadata fetch — it sends nothing, so it
+ * linked parent's. This is a READ-ONLY metadata fetch -- it sends nothing, so it
  * can never trip WhatsApp's anti-abuse (unlike 'add'). The wa-community agent
  * calls this before every follow-up to detect members who joined via the invite
  * link, so it can stop reminders immediately.
  *
- * Participants are addressed by phone JID (…@s.whatsapp.net) OR, in Communities,
- * by a hidden LID (…@lid). A LID is NOT a phone number and cannot be matched to
+ * Participants are addressed by phone JID (...@s.whatsapp.net) OR, in Communities,
+ * by a hidden LID (...@lid). A LID is NOT a phone number and cannot be matched to
  * a customer's number, so we expose BOTH lists: `numbers` (matchable phone
  * digits) and `lids` (hidden ids we could not resolve to a phone). The agent
  * matches customers against `numbers`.
@@ -209,7 +210,7 @@ async function doGroupMembers(sock, groupJid) {
   const numbers = new Set();
   const lids = new Set();
   // In a Community the participant's `id` is the hidden @lid, but the real phone
-  // number is carried alongside in `p.jid` (…@s.whatsapp.net). Earlier we only
+  // number is carried alongside in `p.jid` (...@s.whatsapp.net). Earlier we only
   // read `id`, so every member looked like an unmatchable LID. Prefer `jid`
   // (and `phoneNumber`, used by some Baileys builds); fall back to `id` only
   // when it is itself a phone JID. A member with no phone JID anywhere is
@@ -253,7 +254,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Race a promise against a hard timeout so a hung WhatsApp call (e.g. an add
 // that WhatsApp never answers for a particular number) can never block the
-// drainer indefinitely — it rejects with a TIMEOUT marker instead.
+// drainer indefinitely -- it rejects with a TIMEOUT marker instead.
 export function withTimeout(promise, ms, label) {
   let t;
   const timeout = new Promise((_, reject) => {
@@ -269,7 +270,7 @@ export function withTimeout(promise, ms, label) {
  */
 async function doAdd(sock, number, groupJid) {
   const jid = jidForNumber(number);
-  // NOTE: do NOT gate on onWhatsApp() — it returns exists:false for valid numbers
+  // NOTE: do NOT gate on onWhatsApp() -- it returns exists:false for valid numbers
   // on this session, which falsely blocked real adds. Attempt the add and trust
   // WhatsApp's actual per-participant status code, which is authoritative.
   let resp;
@@ -324,7 +325,7 @@ async function doListGroups(sock) {
 
 async function doSend(sock, number, text) {
   const jid = jidForNumber(number);
-  // No onWhatsApp() gate — unreliable on this session (false negatives). Send and
+  // No onWhatsApp() gate -- unreliable on this session (false negatives). Send and
   // trust the result; a genuinely invalid number throws and is reported below.
   try {
     await withTimeout(sock.sendMessage(jid, { text }), 30000, `send ${number}`);
@@ -335,7 +336,7 @@ async function doSend(sock, number, text) {
 }
 
 /**
- * Send a text message to a GROUP by its JID (…@g.us). Used by the shop-demand
+ * Send a text message to a GROUP by its JID (...@g.us). Used by the shop-demand
  * agent to post the daily SHOP DEMAND list to its dedicated group. The group_jid
  * is passed straight to sendMessage (NOT converted via jidForNumber), so this
  * works for any group the account is a member of.
@@ -362,13 +363,13 @@ export function attachCommandDrainer(getSock, getReady) {
   let busySince = 0;
   // The inter-send/add GAP is NO LONGER enforced with `await sleep()` INSIDE the
   // busy section. That was the bug: with ADD_GAP_MS=90s a pass that did 2+ adds
-  // stayed "busy" for 180s+, which is longer than the 120s watchdog — so the
+  // stayed "busy" for 180s+, which is longer than the 120s watchdog -- so the
   // watchdog force-cleared `busy` MID-pass (while it was legitimately sleeping),
   // the next tick started an OVERLAPPING pass, and the same add fired twice. That
   // duplicate-add storm is what WhatsApp 401-logged-out the shared session.
   // Fix: the gap is now enforced by a persistent `nextSendAllowedAt` timestamp
   // that survives across ticks. A pass holds `busy` only for the actual network
-  // calls (each already withTimeout-bounded), never for the 90s gap — so a pass
+  // calls (each already withTimeout-bounded), never for the 90s gap -- so a pass
   // can never run long enough to trip the watchdog, and passes never overlap.
   let nextSendAllowedAt = 0;
   const BUSY_MAX_MS = 180000;  // watchdog last-resort ONLY. With the gap no longer
@@ -390,7 +391,7 @@ export function attachCommandDrainer(getSock, getReady) {
       // call could legitimately take, assume it is wedged and force it clear so
       // the drainer can never freeze permanently on one pathological command.
       if (busySince && (Date.now() - busySince) > BUSY_MAX_MS) {
-        log('drain watchdog: busy stuck >', BUSY_MAX_MS, 'ms — force clearing');
+        log('drain watchdog: busy stuck >', BUSY_MAX_MS, 'ms -- force clearing');
         busy = false;
       } else {
         return;
@@ -399,7 +400,7 @@ export function attachCommandDrainer(getSock, getReady) {
     const sock = getSock();
     if (!sock) return;
     // Wait until the connection has fully settled before executing commands.
-    // We do NOT advance the cursor here — the command stays queued and is picked
+    // We do NOT advance the cursor here -- the command stays queued and is picked
     // up on the next tick once ready, so nothing is silently lost.
     if (getReady && !getReady()) return;
     busy = true;
@@ -409,19 +410,19 @@ export function attachCommandDrainer(getSock, getReady) {
       const lines = fs.readFileSync(CMD_FILE, 'utf8').split('\n').filter((l) => l.trim());
       let cursor = readCursor();
       // Guard: if the command file was truncated/rewritten (fewer lines than the
-      // stored cursor), the cursor is stale and points PAST the end — the loop
+      // stored cursor), the cursor is stale and points PAST the end -- the loop
       // `for (i=cursor; i<lines.length)` would then never run and EVERY new
       // command is silently skipped (no result ever written, Python times out).
       // Clamp it back to the current length so fresh commands are processed.
       if (cursor > lines.length) {
-        log('cursor', cursor, '> lines', lines.length, '— file shrank; clamping cursor to', lines.length);
+        log('cursor', cursor, '> lines', lines.length, ' -- file shrank; clamping cursor to', lines.length);
         cursor = lines.length;
         writeCursor(cursor);
       }
       for (let i = cursor; i < lines.length; i++) {
         // Per-pass batch cap: process at most MAX_PER_PASS commands, then release
         // `busy` and continue on the next tick. This GUARANTEES a single pass can
-        // never run long enough to trip the 90s watchdog — which was force-clearing
+        // never run long enough to trip the 90s watchdog -- which was force-clearing
         // `busy` mid-pass and letting the next tick start an OVERLAPPING pass that
         // re-processed the same commands (the duplicate add/send storm that got the
         // number rate-limited and logged out). Short passes => no overlap, ever.
@@ -436,14 +437,14 @@ export function attachCommandDrainer(getSock, getReady) {
         // they send nothing, so they are exempt from the day cap, the inter-send
         // gap and the add gate below. Only outbound ops (add/send/send-group)
         // count as a "send".
-        const isSend = cmd.op === 'add' || cmd.op === 'send' || cmd.op === 'send-group';
+        const isSend = cmd.op === 'add' || cmd.op === 'send' || cmd.op === 'send-group' || Boolean(extraOps[cmd.op]);
         // SAFETY GATE: 'add' is disabled unless WA_ADD_ENABLED=1. A privacy-blocked
         // add is the one operation that 401-logs-out the whole shared session and
         // forces a re-scan. When disabled, acknowledge it and advance the cursor so
         // it is NEVER executed against the socket (no logout, no QR loop).
         if (isAdd && !ADD_ENABLED) {
           appendResult({ id: cmd.id, ok: false, op: 'add', code: 0,
-            detail: 'add disabled (set WA_ADD_ENABLED=1 to allow) — skipped to protect shared session' });
+            detail: 'add disabled (set WA_ADD_ENABLED=1 to allow) -- skipped to protect shared session' });
           writeCursor(i + 1);
           continue;
         }
@@ -456,7 +457,7 @@ export function attachCommandDrainer(getSock, getReady) {
         // Separate, much smaller cap for the ban-prone 'add' operation.
         if (isAdd && (cap.adds || 0) >= MAX_ADDS_PER_DAY) {
           appendResult({ id: cmd.id, ok: false, op: cmd.op, code: 429,
-            detail: `daily ADD cap ${MAX_ADDS_PER_DAY} reached — try again tomorrow` });
+            detail: `daily ADD cap ${MAX_ADDS_PER_DAY} reached -- try again tomorrow` });
           writeCursor(i + 1);
           continue;
         }
@@ -464,7 +465,7 @@ export function attachCommandDrainer(getSock, getReady) {
         // INTER-SEND GAP GATE (replaces the old `await sleep()` that used to run
         // INSIDE this pass while holding `busy`). For a real send/add, if we are
         // still inside the cooldown window from the previous one, do NOT sleep
-        // here — just BREAK the pass. The command stays queued (cursor unchanged)
+        // here -- just BREAK the pass. The command stays queued (cursor unchanged)
         // and a later tick picks it up once the window has passed. This keeps the
         // pass short (busy released immediately) so the watchdog never misfires
         // and passes never overlap.
@@ -479,6 +480,7 @@ export function attachCommandDrainer(getSock, getReady) {
           else if (cmd.op === 'group-members') result = await doGroupMembers(sock, cmd.group_jid);
           else if (cmd.op === 'lid-probe') result = await doLidProbe(sock, cmd.group_jid, cmd.number);
           else if (cmd.op === 'check-admin') result = await doCheckAdmin(sock, cmd.group_jid);
+          else if (extraOps[cmd.op]) result = await extraOps[cmd.op](sock, cmd);
           else result = { ok: false, op: cmd.op, detail: 'unknown op' };
         } catch (e) {
           result = { ok: false, op: cmd.op, detail: e.message };
@@ -497,7 +499,7 @@ export function attachCommandDrainer(getSock, getReady) {
         const d = (result.detail || '').toLowerCase();
         if (!result.ok && (d.includes('rate-overlimit') || d.includes('rate') ||
                            d.includes('connection closed') || d.includes('connection-closed'))) {
-          log('rate-limit / socket drop detected — pausing drain pass, will resume next tick');
+          log('rate-limit / socket drop detected -- pausing drain pass, will resume next tick');
           break;
         }
 
