@@ -1,7 +1,7 @@
 /**
- * wa-capture — Baileys WhatsApp capture for the BANK RECEIPTS group.
+ * wa-capture ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â Baileys WhatsApp capture for the BANK RECEIPTS group.
  *
- * WHY BAILEYS: it speaks the WhatsApp multi-device protocol over a WebSocket — NO
+ * WHY BAILEYS: it speaks the WhatsApp multi-device protocol over a WebSocket ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â NO
  * headless browser. ~80 MB vs Chrome's ~500 MB. This is what makes live capture
  * viable on a memory-shared box (and it never "cold-starts" a browser).
  *
@@ -26,6 +26,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { attachCommandDrainer, withTimeout } from './wa-commands.js';
+import * as wd from './wa-watchdog.js';
+import * as wdbg from './wa-debug.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');                 // platform root
@@ -141,7 +143,7 @@ async function start() {
     // Linked device must NOT announce presence as if it were a primary phone.
     // With the default (true) Baileys sends an active-presence update on connect;
     // on a frequently-reconnecting linked device WhatsApp treats that as a
-    // conflicting active session and kicks it with a 401 loggedOut — the exact
+    // conflicting active session and kicks it with a 401 loggedOut ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the exact
     // "add OK -> 28ms later 401" pattern seen in the logs. Stay a silent device.
     markOnlineOnConnect: false,
     // ROOT CAUSE of the 440/401 logout (confirmed by diag_connect.js + Baileys
@@ -153,7 +155,8 @@ async function start() {
     // messages at all (we only watch BANK RECEIPTS + send adds), so disable the
     // retry entirely: maxMsgRetryCount:0 means a Bad MAC is dropped silently
     // instead of triggering an outbound retry-request.
-    maxMsgRetryCount: 0,
+    maxMsgRetryCount: 5,
+    getMessage: async (key) => wdbg.getStored(key),
     retryRequestDelayMs: 2000,
   });
 
@@ -162,7 +165,7 @@ async function start() {
   sock.ev.on('connection.update', async (u) => {
     const { connection, lastDisconnect, qr } = u;
     if (qr) {
-      log('Scan this QR in WhatsApp -> Linked Devices:');
+      log('Scan this QR in WhatsApp -> Linked Devices:'); wd.qr();
       qrcode.generate(qr, { small: true });
       // Also emit the raw QR string + write it to a file, so a clean scannable
       // PNG can be generated when the terminal mangles the ASCII blocks.
@@ -170,7 +173,7 @@ async function start() {
       try { fs.writeFileSync('C:/agents/wa-qr.txt', qr); } catch (e) {}
       // Write a clean, high-contrast PNG of the LATEST QR, overwriting on every
       // refresh. WhatsApp rotates the QR about every 20s and the OLD one dies the
-      // instant a new one is emitted — scanning a stale terminal frame is the
+      // instant a new one is emitted ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â scanning a stale terminal frame is the
       // "Couldn't link / try again" cause. Opening this PNG (it auto-updates) and
       // scanning it guarantees you always hit the current QR. Larger margin +
       // size so a phone camera locks on fast.
@@ -180,8 +183,8 @@ async function start() {
         .catch((e) => log('QR PNG write failed:', e.message));
     }
     if (connection === 'open') {
-      log('connected. resolving group', JSON.stringify(GROUP_NAME));
-      currentSock = sock;
+      log('connected. resolving group', JSON.stringify(GROUP_NAME)); wd.open();
+      currentSock = sock; wdbg.attach(sock);
       socketReady = false;   // not ready until the initial group fetch below finishes
       if (!drainerAttached) {
         attachCommandDrainer(() => currentSock, () => socketReady);   // wa-community add/send
@@ -191,7 +194,7 @@ async function start() {
         const groups = await withTimeout(sock.groupFetchAllParticipating(), 25000, 'post-connect groupFetchAllParticipating');
         const match = Object.values(groups).find((g) => g.subject === GROUP_NAME);
         if (match) { targetJid = match.id; log('watching group jid', targetJid); startOutbox(sock); }
-        else log('GROUP NOT FOUND — check WA_GROUP_NAME. Watching none.');
+        else log('GROUP NOT FOUND ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â check WA_GROUP_NAME. Watching none.');
       } catch (e) { log('group resolve failed:', e.message); }
       // Settle window: give Baileys a few seconds after the group fetch to finish
       // its post-connect app-state sync before we let outbound add/send run. This
@@ -202,15 +205,15 @@ async function start() {
       const code = lastDisconnect?.error?.output?.statusCode;
       currentSock = null;   // pause the command drainer until a fresh socket opens
       socketReady = false;  // and never run commands against a dead/closing socket
-      const loggedOut = code === DisconnectReason.loggedOut;
-      log('connection closed', code, loggedOut ? '(logged out — delete auth/ and re-scan)' : '(reconnecting)');
+      const loggedOut = code === DisconnectReason.loggedOut; wd.close(code);
+      log('connection closed', code, loggedOut ? '(logged out ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â delete auth/ and re-scan)' : '(reconnecting)');
       try { sock.ev.removeAllListeners(); sock.end?.(); } catch {}
       if (loggedOut) {
         // The stored credential has been invalidated by WhatsApp. Leaving it on
-        // disk makes the NEXT start reload a dead cred and 401 again immediately —
+        // disk makes the NEXT start reload a dead cred and 401 again immediately ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â
         // the infinite 401 loop seen when the service auto-restarts. Clear it so
         // the next start presents a fresh QR instead of reusing dead auth.
-        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); log('auth dir cleared after logout — presenting a fresh QR'); } catch (e) { log('auth clear failed:', e.message); }
+        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); log('auth dir cleared after logout ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â presenting a fresh QR'); } catch (e) { log('auth clear failed:', e.message); }
         // Now that the dead credential is gone, start AGAIN. With no stored auth,
         // Baileys emits a QR (connection.update -> qr) instead of 401'ing, so the
         // user can re-scan WITHOUT having to kill and relaunch the process. A short
@@ -247,7 +250,7 @@ async function start() {
 
         if (img) {
           const buf = await downloadMediaMessage(msg, 'buffer', {},
-            { reuploadRequest: sock.updateMediaMessage });
+            { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
           const ts = (msg.messageTimestamp || Math.floor(Date.now() / 1000)).toString();
           const fname = `LIVE-${ts}-${Math.random().toString(36).slice(2, 7)}.jpg`;
           fs.writeFileSync(path.join(INBOX, fname), buf);
