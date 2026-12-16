@@ -1,0 +1,21 @@
+{
+    "_comment": "DAILY AUDIT agent. Starts in dry-run: prints what it would send, saves nothing, sends nothing, writes nothing to Zoho. Change run.mode to live when the dry-run output looks right.",
+    "zoho": {
+        "credentials_path": "C:\\agents\\agents\\cp-auto-update\\config\\zoho_credentials.json"
+    },
+    "groups": {
+        "_comment": "Names that map to Telegram chat ids in the platform-root config.json -> notifications.telegram_chat_ids. Until a real numeric id is set, messages for that group stay queued (nothing is lost).",
+        "audit": "daily-audit",
+        "interpol": "interpol",
+        "errors": "agents-manager-report"
+    },
+    "audit": {
+        "avg_days": 30,
+        "master_vs_avg_tolerance": 0.10,
+        "underprice_pct": 20
+    },
+    "run": {
+        "mode": "dry-run",
+        "emergency_stop": false
+    }
+}
