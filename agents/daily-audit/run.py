@@ -339,6 +339,19 @@ def find_punch_date(zoho, invoice_id, fallback):
     return fallback, "first-seen"
 
 
+def last_editor(zoho, invoice_id):
+    """Name on the newest non-payment history entry (who last changed the invoice)."""
+    try:
+        for c in zoho.get(f"invoices/{invoice_id}/comments").get("comments", []):
+            if c.get("transaction_type") == "invoice_payment":
+                continue
+            if c.get("commented_by"):
+                return c["commented_by"]
+    except Exception as e:
+        log(f"editor lookup failed for {invoice_id}: {e}")
+    return ""
+
+
 def avg_price(db, item_id, since, exclude_invoice):
     r = db.execute(
         "SELECT SUM(qty*rate), SUM(qty) FROM sales WHERE item_id=? AND sale_date>=? "
@@ -469,7 +482,7 @@ def run_invoices(db, zoho, cfg, items, cutoff, today, live):
             changes = diff_snapshots(old, snap)
             lm = parse_ts(inv.get("last_modified_time") or r.get("last_modified_time"))
             event(db, "edit", inv["invoice_number"], {"changes": changes})
-            by = inv.get("last_modified_by") or ""
+            by = inv.get("last_modified_by") or last_editor(zoho, iid)
             emit(db, g_int,
                  f"INVOICE EDITED\nInvoice: {inv['invoice_number']}\n"
                  f"Invoice Date: {fmt_date(inv.get('date'))}\n"
