@@ -322,7 +322,7 @@ def diff_snapshots(old, new):
 
 def find_punch_date(zoho, invoice_id, fallback):
     """Date the invoice was marked Sent, from its Zoho comment history.
-    Falls back to the date the agent first saw it as non-draft."""
+    Falls back to the invoice's created date (passed in by the caller)."""
     try:
         d = zoho.get(f"invoices/{invoice_id}/comments")
         best = None
@@ -431,7 +431,9 @@ def run_invoices(db, zoho, cfg, items, cutoff, today, live):
                     "SELECT 1 FROM baseline WHERE kind='invoice' AND id=?", (iid,)).fetchone():
                 continue
             inv = zoho.get(f"invoices/{iid}")["invoice"]
-            punch, src = find_punch_date(zoho, iid, today.isoformat())
+            created = str(inv.get("created_time") or "")[:10]
+            punch, src = find_punch_date(
+                zoho, iid, created if re.match(r"\d{4}-\d{2}-\d{2}$", created) else today.isoformat())
             snap = invoice_snapshot(inv)
             store_sales(db, inv)
             texts = check_lines(db, cfg, inv, items, punch, today)
@@ -670,9 +672,29 @@ def seed(cfg, force=False):
 
 
 # ----------------------------------------------------------------- main
+def probe(cfg, number):
+    """Print what Zoho returns for one invoice (to debug the Sent-date lookup)."""
+    zoho = Zoho(load_zoho_creds(cfg))
+    rows = zoho.get("invoices", invoice_number=number).get("invoices", [])
+    if not rows:
+        print("Invoice not found:", number)
+        return 1
+    iid = rows[0]["invoice_id"]
+    inv = zoho.get(f"invoices/{iid}")["invoice"]
+    keep = {k: v for k, v in inv.items()
+            if k in ("invoice_number", "date", "status", "created_time", "last_modified_time",
+                     "created_by", "last_modified_by", "sent_date", "is_emailed")}
+    print("INVOICE FIELDS:", json.dumps(keep, indent=1, ensure_ascii=False))
+    c = zoho.get(f"invoices/{iid}/comments")
+    print("COMMENTS:", json.dumps(c.get("comments", [])[:15], indent=1, ensure_ascii=False))
+    return 0
+
+
 def main():
     cfg = load_config()
     args = sys.argv[1:]
+    if "--probe" in args:
+        return probe(cfg, args[args.index("--probe") + 1])
     if "--seed" in args:
         return seed(cfg, force="--force" in args)
     mode = "dry-run" if "--dry-run" in args else cfg.get("run", {}).get("mode", "dry-run")
