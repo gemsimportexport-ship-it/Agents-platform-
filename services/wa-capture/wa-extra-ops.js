@@ -4,6 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { pollOps } from './wa-poll-ops.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CREATE_CFG = path.join(__dirname, 'group_create_config.json');
@@ -99,6 +100,7 @@ async function doCreateGroup(sock, subjectRaw, mobile) {
 }
 
 export const extraOps = {
+  ...pollOps,
   'send-group-file': (sock, cmd) => doSendGroupFile(sock, cmd.group_jid, cmd.file_b64, cmd.filename, cmd.caption),
   'create-group': (sock, cmd) => doCreateGroup(sock, cmd.subject, cmd.mobile),
 };
