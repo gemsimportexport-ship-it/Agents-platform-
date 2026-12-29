@@ -1,0 +1,146 @@
+"""Offline tests for the wa-print job queue. Run: python test_agent.py"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import jobs as J  # noqa: E402
+from agent import Agent  # noqa: E402
+
+CFG = {"group_jid": "g@g.us", "group_window_sec": 12, "poll_timeout_min": 30, "dry_run": True,
+       "text_default_paper": "A4", "post_notices_to_group": True,
+       "paper_sizes": ["A4", "A5"], "print_types": ["Order List", "Normal Print"]}
+
+
+class Clock:
+    t = 1_800_000_000.0
+
+    def __call__(self):
+        return self.t
+
+
+def append(path, *objs):
+    with open(path, "a", encoding="utf-8") as f:
+        for o in objs:
+            f.write(json.dumps(o) + "\n")
+
+
+def lines(path):
+    if not os.path.exists(path):
+        return []
+    return [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+
+
+def setup():
+    d = tempfile.mkdtemp()
+    p = {k: os.path.join(d, k + ".jsonl") for k in ("inbox", "audit", "votes", "cmd", "res")}
+    p.update(cfg=os.path.join(d, "cfg.json"), jobs=os.path.join(d, "jobs.json"), state=os.path.join(d, "state.json"))
+    json.dump(CFG, open(p["cfg"], "w"))
+    clock = Clock()
+    return d, p, clock, Agent(p, clock)
+
+
+def answer_polls(p, agent):
+    """Pretend wa-capture sent every queued poll. Returns {cmd_id: poll_id}."""
+    out = {}
+    for c in lines(p["cmd"]):
+        if c["op"] == "send-poll" and not any(r["id"] == c["id"] for r in lines(p["res"])):
+            pid = "POLL-" + c["id"][-4:]
+            append(p["res"], {"id": c["id"], "ok": True, "op": "send-poll", "poll_id": pid})
+            out[c["id"]] = pid
+    agent.tick()
+    return out
+
+
+def test_text_classifier():
+    assert J.classify_text("A12-PRO\nSM-G991B\n4520X")[0] == "models"
+    assert J.classify_text("1. RX100\n2. RX200, RX300")[1] == ["RX100", "RX200", "RX300"]
+    assert J.classify_text("please call me tomorrow")[0] == "notes"
+    assert J.classify_text("ok")[0] == "notes"
+    assert J.classify_text("")[0] == "notes"
+
+
+def test_grouping_first_vote_and_ready():
+    d, p, clock, a = setup()
+    try:
+        for i in range(4):  # 4 images from one sender, 3 s apart
+            append(p["inbox"], {"msg_id": f"m{i}", "sender": "s1@lid", "kind": "image", "file": f"{i}.jpg"})
+            a.tick()
+            clock.t += 3
+        append(p["inbox"], {"msg_id": "pdf1", "sender": "s1@lid", "kind": "pdf", "file": "a.pdf"})
+        append(p["inbox"], {"msg_id": "t1", "sender": "s2@lid", "kind": "text", "text": "AB100\nAB200"})
+        append(p["inbox"], {"msg_id": "t2", "sender": "s2@lid", "kind": "text", "text": "thanks"})
+        a.tick()
+        assert len(a.jobs) == 3, a.jobs
+        assert a.jobs[0]["status"] == J.WAITING  # window still open (last image 3 s ago)
+        clock.t += 13
+        a.tick()
+        assert all(j["status"] == J.AWAITING_POLL for j in a.jobs)
+        assert len(a.jobs[0]["messages"]) == 4
+        polls = [c for c in lines(p["cmd"]) if c["op"] == "send-poll"]
+        assert len(polls) == 3  # one poll per job, not one per file
+        assert polls[0]["options"] == ["A4", "A5"] and "4 images" in polls[0]["question"]
+        assert polls[2]["options"] == ["Order List", "Normal Print"]
+        pids = list(answer_polls(p, a).values())
+
+        # image job: first vote A4 wins; change to A5 and another voter are ignored
+        append(p["votes"], {"poll_id": pids[0], "voter": "x@lid", "selected": ["A4"]},
+               {"poll_id": pids[0], "voter": "x@lid", "selected": ["A5"]},
+               {"poll_id": pids[0], "voter": "y@lid", "selected": ["A5"]})
+        # pdf job: a removed vote (empty) is ignored, then A5 counts
+        append(p["votes"], {"poll_id": pids[1], "voter": "x@lid", "selected": []},
+               {"poll_id": pids[1], "voter": "x@lid", "selected": ["A5"]})
+        # text job: Order List; paper comes from text_default_paper
+        append(p["votes"], {"poll_id": pids[2], "voter": "x@lid", "selected": ["Order List"]})
+        append(p["votes"], {"poll_id": "SOMEONE-ELSES-POLL", "voter": "x@lid", "selected": ["A4"]})
+        a.tick()
+        assert a.jobs[0]["options"] == {"paper": "A4"} and a.jobs[0]["status"] == J.AWAITING_CONFIRM
+        assert a.jobs[1]["options"] == {"paper": "A5"} and a.jobs[1]["status"] == J.AWAITING_CONFIRM
+        assert a.jobs[2]["options"] == {"print_type": "Order List", "paper": "A4"}
+        assert a.jobs[2]["status"] == J.AWAITING_CONFIRM
+        ev = [l["event"] for l in lines(p["audit"])]
+        assert ev.count("vote_ignored") == 3 and ev.count("vote_accepted") == 3 and ev.count("ready_for_s1") == 3
+        assert "text_ignored" in ev
+
+        # restart keeps state and does not re-read old votes
+        b = Agent(p, clock)
+        b.tick()
+        assert [j["status"] for j in b.jobs] == [J.AWAITING_CONFIRM] * 3
+    finally:
+        shutil.rmtree(d)
+
+
+def test_timeout_and_send_failure():
+    d, p, clock, a = setup()
+    try:
+        append(p["inbox"], {"msg_id": "m1", "sender": "s1@lid", "kind": "image", "file": "1.jpg"},
+               {"msg_id": "m2", "sender": "s9@lid", "kind": "pdf", "file": "x.pdf"})
+        a.tick()
+        clock.t += 13
+        a.tick()
+        cmds = [c for c in lines(p["cmd"]) if c["op"] == "send-poll"]
+        append(p["res"], {"id": cmds[0]["id"], "ok": True, "op": "send-poll", "poll_id": "P1"},
+               {"id": cmds[1]["id"], "ok": False, "op": "send-poll", "detail": "socket closed"})
+        a.tick()
+        assert a.jobs[1]["status"] == J.FAILED
+        clock.t += 31 * 60
+        a.tick()
+        assert a.jobs[0]["status"] == J.CANCELLED
+        notes = [c for c in lines(p["cmd"]) if c["op"] == "send-group"]
+        assert len(notes) == 1 and "cancelled" in notes[0]["text"]
+        append(p["votes"], {"poll_id": "P1", "voter": "x@lid", "selected": ["A4"]})  # late vote
+        a.tick()
+        assert a.jobs[0]["status"] == J.CANCELLED
+    finally:
+        shutil.rmtree(d)
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("PASS", name)
+    print("ALL PASS")

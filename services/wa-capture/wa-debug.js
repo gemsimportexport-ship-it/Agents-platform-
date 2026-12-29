@@ -45,6 +45,9 @@ export function prune(now = Date.now()) {
   return removed;
 }
 
+// True when this service sent the message (it is in the sent store).
+export function wasSentByUs(id) { return Boolean(id) && recall(id) !== undefined; }
+
 export function getStored(key) {
   const m = recall(key && key.id);
   w({ evt: 'getMessage', id: key && key.id, found: Boolean(m) });

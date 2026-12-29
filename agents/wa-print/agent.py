@@ -1,0 +1,242 @@
+"""wa-print :: agent -- WhatsApp Print Agent main loop (runs on the VPS).
+
+Reads:  data/inbox.jsonl                       (written by wa-capture/wa-print-capture.js)
+        services/wa-capture/poll_votes.jsonl   (written by wa-capture/wa-poll-ops.js)
+        agents/wa-community/data/wa_results.jsonl  (shared command results)
+Writes: agents/wa-community/data/wa_commands.jsonl (send-poll / send-group commands, shared queue)
+        data/jobs.json   (the job queue)        data/audit.jsonl (one line per event)
+
+It never talks to WhatsApp directly; the shared wa-capture service does that.
+Run:  python agent.py          (loop)      python agent.py --status   (print the queue)
+"""
+import json
+import os
+import sys
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import jobs as J  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+P = {
+    "cfg": os.path.join(HERE, "config.json"),
+    "inbox": os.path.join(HERE, "data", "inbox.jsonl"),
+    "jobs": os.path.join(HERE, "data", "jobs.json"),
+    "state": os.path.join(HERE, "data", "state.json"),
+    "audit": os.path.join(HERE, "data", "audit.jsonl"),
+    "votes": os.environ.get("WA_POLL_VOTES_FILE", os.path.join(ROOT, "services", "wa-capture", "poll_votes.jsonl")),
+    "cmd": os.environ.get("WA_CMD_FILE", os.path.join(ROOT, "agents", "wa-community", "data", "wa_commands.jsonl")),
+    "res": os.environ.get("WA_RESULT_FILE", os.path.join(ROOT, "agents", "wa-community", "data", "wa_results.jsonl")),
+}
+TICK = 1.0
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def read_new_lines(path, offset):
+    """Lines added since byte offset. Returns (list of dicts, new offset)."""
+    if not os.path.exists(path):
+        return [], offset
+    size = os.path.getsize(path)
+    if size < offset:          # file was replaced: start again from the top
+        offset = 0
+    out = []
+    with open(path, "rb") as f:
+        f.seek(offset)
+        data = f.read()
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], offset
+    for line in data[: end + 1].splitlines():
+        try:
+            out.append(json.loads(line.decode("utf-8")))
+        except Exception:
+            pass
+    return out, offset + end + 1
+
+
+class Agent:
+    def __init__(self, paths=None, clock=time.time):
+        self.p = dict(P, **(paths or {}))
+        self.now = clock
+        self.cfg = load_json(self.p["cfg"], {})
+        self.jobs = load_json(self.p["jobs"], [])
+        st = load_json(self.p["state"], {})
+        # First start: skip history that existed before the agent ran.
+        self.state = {
+            "inbox": st.get("inbox", 0),
+            "votes": st.get("votes", os.path.getsize(self.p["votes"]) if os.path.exists(self.p["votes"]) else 0),
+            "res": st.get("res", os.path.getsize(self.p["res"]) if os.path.exists(self.p["res"]) else 0),
+        }
+        self.pending_cmds = {}  # cmd id -> (job_id, poll index) or ("notice", job_id)
+        for j in self.jobs:
+            for i, p in enumerate(j["polls"]):
+                if p.get("cmd_id") and not p.get("poll_id") and not p.get("send_error"):
+                    self.pending_cmds[p["cmd_id"]] = (j["job_id"], i)
+
+    # ---------- output ----------
+    def audit(self, event, **data):
+        os.makedirs(os.path.dirname(self.p["audit"]), exist_ok=True)
+        rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now())), "event": event, **data}
+        with open(self.p["audit"], "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def enqueue(self, cmd):
+        cmd["id"] = "wa-print-" + uuid.uuid4().hex[:10]
+        os.makedirs(os.path.dirname(self.p["cmd"]), exist_ok=True)
+        with open(self.p["cmd"], "a", encoding="utf-8") as f:
+            f.write(json.dumps(cmd, ensure_ascii=False) + "\n")
+        return cmd["id"]
+
+    def notice(self, job, text):
+        self.audit("notice", job_id=job["job_id"], text=text)
+        if self.cfg.get("post_notices_to_group", True):
+            cid = self.enqueue({"op": "send-group", "group_jid": self.cfg["group_jid"], "text": text})
+            self.pending_cmds[cid] = ("notice", job["job_id"])
+
+    def job(self, job_id):
+        return next((j for j in self.jobs if j["job_id"] == job_id), None)
+
+    # ---------- steps ----------
+    def take_inbox(self):
+        recs, self.state["inbox"] = read_new_lines(self.p["inbox"], self.state["inbox"])
+        for rec in recs:
+            if rec.get("kind") == "error":
+                self.audit("download_failed", msg_id=rec.get("msg_id"), sender=rec.get("sender"), error=rec.get("error"))
+                continue
+            if rec.get("kind") == "text":
+                kind, items = J.classify_text(rec.get("text", ""))
+                if kind != "models":
+                    self.audit("text_ignored", msg_id=rec.get("msg_id"), reason="not a model list",
+                               text=rec.get("text", "")[:200])
+                    continue
+                rec["items"] = items
+            job, created, events = J.add_message(self.jobs, rec, self.now(), self.cfg.get("group_window_sec", 12))
+            for ev, data in events:
+                self.audit(ev, **data)
+
+    def ask_next(self, job):
+        J.apply_defaults(job, self.cfg)
+        poll = J.next_poll(job, self.cfg)
+        if poll:
+            poll.update({"cmd_id": None, "poll_id": None, "sent_at": None, "answer": None})
+            poll["cmd_id"] = self.enqueue({"op": "send-poll", "group_jid": self.cfg["group_jid"],
+                                           "question": poll["question"], "options": poll["options"]})
+            job["polls"].append(poll)
+            self.pending_cmds[poll["cmd_id"]] = (job["job_id"], len(job["polls"]) - 1)
+            job["status"] = J.AWAITING_POLL
+            self.audit("poll_requested", job_id=job["job_id"], field=poll["field"], options=poll["options"])
+        else:
+            job["status"] = J.AWAITING_CONFIRM
+            self.audit("ready_for_s1", job_id=job["job_id"], options=job["options"],
+                       dry_run=bool(self.cfg.get("dry_run", True)))
+
+    def close_windows(self):
+        win = self.cfg.get("group_window_sec", 12)
+        for j in self.jobs:
+            if j["status"] == J.WAITING and self.now() - j["last_msg_at"] > win:
+                self.audit("job_grouped", job_id=j["job_id"], what=J.describe(j),
+                           msg_ids=[m.get("msg_id") for m in j["messages"]])
+                self.ask_next(j)
+
+    def take_results(self):
+        recs, self.state["res"] = read_new_lines(self.p["res"], self.state["res"])
+        for r in recs:
+            ref = self.pending_cmds.pop(r.get("id"), None)
+            if not ref:
+                continue
+            if ref[0] == "notice":
+                if not r.get("ok"):
+                    self.audit("notice_failed", job_id=ref[1], detail=r.get("detail"))
+                continue
+            job = self.job(ref[0])
+            if not job:
+                continue
+            poll = job["polls"][ref[1]]
+            if r.get("ok") and r.get("poll_id"):
+                poll["poll_id"] = r["poll_id"]
+                poll["sent_at"] = self.now()
+                self.audit("poll_sent", job_id=job["job_id"], poll_id=r["poll_id"], field=poll["field"])
+            else:
+                poll["send_error"] = r.get("detail")
+                job["status"] = J.FAILED
+                job["error"] = f"Could not send poll: {r.get('detail')}"
+                self.audit("poll_send_failed", job_id=job["job_id"], detail=r.get("detail"))
+
+    def take_votes(self):
+        recs, self.state["votes"] = read_new_lines(self.p["votes"], self.state["votes"])
+        for v in recs:
+            if v.get("error"):
+                if J.find_poll(self.jobs, v.get("poll_id"))[0]:
+                    self.audit("vote_unreadable", poll_id=v.get("poll_id"), error=v["error"])
+                continue
+            job, ok, reason = J.apply_vote(self.jobs, v)
+            if not job:
+                continue
+            if ok:
+                self.audit("vote_accepted", job_id=job["job_id"], poll_id=v["poll_id"], choice=reason,
+                           voter=v.get("voter"))
+                self.ask_next(job)
+            else:
+                self.audit("vote_ignored", job_id=job["job_id"], poll_id=v["poll_id"], reason=reason,
+                           selected=v.get("selected"), voter=v.get("voter"))
+
+    def expire(self):
+        for j in J.expire_polls(self.jobs, self.now(), self.cfg.get("poll_timeout_min", 30) * 60):
+            self.audit("job_cancelled", job_id=j["job_id"], reason=j["error"])
+            self.notice(j, f"{j['job_id']} ({J.describe(j)}) cancelled: nobody voted on the poll in "
+                           f"{self.cfg.get('poll_timeout_min', 30)} minutes. Please send the files again.")
+
+    def tick(self):
+        self.cfg = load_json(self.p["cfg"], self.cfg)
+        self.take_inbox()
+        self.close_windows()
+        self.take_results()
+        self.take_votes()
+        self.expire()
+        save_json(self.p["jobs"], self.jobs)
+        save_json(self.p["state"], self.state)
+
+
+def print_status():
+    for j in load_json(P["jobs"], []):
+        t = time.strftime("%d-%m %H:%M:%S", time.localtime(j["received_at"]))
+        print(f"{j['job_id']}  {t}  {j['status']:<22} {J.describe(j):<22} {j['options']}  {j.get('error') or ''}")
+
+
+def main():
+    if "--status" in sys.argv:
+        print_status()
+        return
+    a = Agent()
+    if not a.cfg.get("group_jid"):
+        print("config.json has no group_jid")
+        return
+    a.audit("agent_started", dry_run=bool(a.cfg.get("dry_run", True)), group=a.cfg["group_jid"])
+    print("wa-print agent running. group", a.cfg["group_jid"], "dry_run", a.cfg.get("dry_run", True), flush=True)
+    while True:
+        try:
+            a.tick()
+        except Exception as e:  # keep running; the error is in the audit log
+            a.audit("tick_error", error=repr(e))
+        time.sleep(TICK)
+
+
+if __name__ == "__main__":
+    main()

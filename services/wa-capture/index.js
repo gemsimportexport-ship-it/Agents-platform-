@@ -29,6 +29,7 @@ import { attachCommandDrainer, withTimeout } from './wa-commands.js';
 import * as wd from './wa-watchdog.js';
 import * as wdbg from './wa-debug.js';
 import { attachPollListener } from './wa-poll-ops.js';
+import { attachPrintCapture } from './wa-print-capture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');                 // platform root
@@ -185,7 +186,7 @@ async function start() {
     }
     if (connection === 'open') {
       log('connected. resolving group', JSON.stringify(GROUP_NAME)); wd.open();
-      currentSock = sock; wdbg.attach(sock); attachPollListener(sock);
+      currentSock = sock; wdbg.attach(sock); attachPollListener(sock); attachPrintCapture(sock);
       socketReady = false;   // not ready until the initial group fetch below finishes
       if (!drainerAttached) {
         attachCommandDrainer(() => currentSock, () => socketReady);   // wa-community add/send

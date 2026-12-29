@@ -1,0 +1,148 @@
+"""wa-print :: jobs -- the job queue logic (no file or network access here).
+
+A job moves through these statuses:
+  Waiting                -> files are still arriving (grouping window open)
+  Awaiting Poll          -> a poll was asked for, waiting for the first valid vote
+  Awaiting Confirmation  -> all choices made; waiting for the S1 popup "Confirm"
+  Processing / Printing / Completed / Failed / Cancelled
+
+Rules:
+  * Messages of the same kind (image / pdf / text) from the same sender that arrive
+    within group_window_sec of the previous one join the same job.
+  * Each poll accepts only the FIRST vote that picks a valid option. Changed votes,
+    other people's votes and late votes are logged and ignored.
+  * A poll with no valid vote after poll_timeout_min cancels the job.
+"""
+import re
+import time
+
+WAITING = "Waiting"
+AWAITING_POLL = "Awaiting Poll"
+AWAITING_CONFIRM = "Awaiting Confirmation"
+PROCESSING = "Processing"
+PRINTING = "Printing"
+COMPLETED = "Completed"
+FAILED = "Failed"
+CANCELLED = "Cancelled"
+OPEN_STATUSES = {WAITING, AWAITING_POLL, AWAITING_CONFIRM, PROCESSING, PRINTING}
+
+PAPER_Q = "Select Paper Size"
+TYPE_Q = "How should this be printed?"
+
+# A model number / product code: one word, has at least one letter and one digit,
+# 3-25 characters, only letters, digits and - / . _ (e.g. A12-PRO, SM-G991B, 4520X).
+_MODEL_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9][A-Za-z0-9\-/._]{2,24}$")
+
+
+def split_items(text):
+    """Split a message into list items (lines, commas or semicolons)."""
+    parts = re.split(r"[\n,;]+", text or "")
+    out = []
+    for p in parts:
+        p = re.sub(r"^\s*(?:\d+[.)]\s+|[-*\u2022]\s*)", "", p).strip()  # drop '1. ' / '- ' bullets
+        if p:
+            out.append(p)
+    return out
+
+
+def classify_text(text):
+    """Return ('models', [items]) when the message is mostly model numbers, else ('notes', [])."""
+    items = split_items(text)
+    if not items:
+        return "notes", []
+    models = [i for i in items if _MODEL_RE.match(i.split()[0]) and len(i.split()) <= 3]
+    if len(models) >= 1 and len(models) >= 0.6 * len(items):
+        return "models", items
+    return "notes", []
+
+
+def new_job_id(jobs, now):
+    day = time.strftime("%Y%m%d", time.localtime(now))
+    n = sum(1 for j in jobs if j["job_id"].startswith(f"P{day}-")) + 1
+    return f"P{day}-{n:03d}"
+
+
+def add_message(jobs, rec, now, window_sec):
+    """Put one inbox record into a job. Returns (job, created, log_events)."""
+    kind = rec.get("kind")
+    sender = rec.get("sender") or "unknown"
+    for j in reversed(jobs):
+        if (j["status"] == WAITING and j["kind"] == kind and j["sender"] == sender
+                and now - j["last_msg_at"] <= window_sec):
+            j["messages"].append(rec)
+            j["last_msg_at"] = now
+            return j, False, [("message_added", {"job_id": j["job_id"], "msg_id": rec.get("msg_id")})]
+    job = {
+        "job_id": new_job_id(jobs, now), "sender": sender, "sender_name": rec.get("sender_name", ""),
+        "kind": kind, "messages": [rec], "status": WAITING, "options": {}, "polls": [],
+        "received_at": now, "last_msg_at": now, "printed_at": None, "error": None,
+    }
+    jobs.append(job)
+    return job, True, [("job_created", {"job_id": job["job_id"], "kind": kind, "sender": sender})]
+
+
+def describe(job):
+    n = len(job["messages"])
+    if job["kind"] == "image":
+        return f"{n} image" + ("s" if n > 1 else "")
+    if job["kind"] == "pdf":
+        return f"{n} PDF" + ("s" if n > 1 else "")
+    items = sum(len(m.get("items", [])) for m in job["messages"])
+    return f"model list ({items} items)"
+
+
+def next_poll(job, cfg):
+    """The poll this job needs next, or None when every choice is made."""
+    if job["kind"] == "text" and "print_type" not in job["options"]:
+        return {"field": "print_type", "question": f"{job['job_id']} {describe(job)}\n{TYPE_Q}",
+                "options": list(cfg["print_types"])}
+    if job["kind"] in ("image", "pdf") and "paper" not in job["options"]:
+        return {"field": "paper", "question": f"{job['job_id']} {describe(job)}\n{PAPER_Q}",
+                "options": list(cfg["paper_sizes"])}
+    return None
+
+
+def apply_defaults(job, cfg):
+    if job["kind"] == "text" and "paper" not in job["options"]:
+        job["options"]["paper"] = cfg.get("text_default_paper", "A4")
+
+
+def find_poll(jobs, poll_id):
+    for j in jobs:
+        for p in j["polls"]:
+            if p.get("poll_id") == poll_id:
+                return j, p
+    return None, None
+
+
+def apply_vote(jobs, vote):
+    """First valid vote wins. Returns (job or None, accepted bool, reason)."""
+    job, poll = find_poll(jobs, vote.get("poll_id"))
+    if not poll:
+        return None, False, "not our poll"
+    if poll.get("answer") is not None:
+        return job, False, f"already decided ({poll['answer']})"
+    if job["status"] != AWAITING_POLL:
+        return job, False, f"job is {job['status']}"
+    picked = [s for s in (vote.get("selected") or []) if s in poll["options"]]
+    if len(picked) != 1:
+        return job, False, "no single valid option (vote removed or unknown)"
+    poll["answer"] = picked[0]
+    poll["voter"] = vote.get("voter")
+    poll["answered_at"] = vote.get("vote_ts")
+    job["options"][poll["field"]] = picked[0]
+    return job, True, picked[0]
+
+
+def expire_polls(jobs, now, timeout_sec):
+    """Cancel jobs whose open poll got no valid vote in time. Returns the cancelled jobs."""
+    out = []
+    for j in jobs:
+        if j["status"] != AWAITING_POLL:
+            continue
+        open_polls = [p for p in j["polls"] if p.get("answer") is None and p.get("sent_at")]
+        if open_polls and now - open_polls[-1]["sent_at"] > timeout_sec:
+            j["status"] = CANCELLED
+            j["error"] = "Poll timeout: nobody voted"
+            out.append(j)
+    return out

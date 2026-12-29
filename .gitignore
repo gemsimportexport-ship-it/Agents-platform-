@@ -28,3 +28,7 @@ node_modules/
 logs/
 backups/*.zip
 headroom_log.csv
+
+# wa-print runtime data
+agents/wa-print/data/
+services/wa-capture/poll_votes.jsonl
