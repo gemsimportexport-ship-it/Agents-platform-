@@ -26,6 +26,8 @@ P = {
     "jobs": os.path.join(HERE, "data", "jobs.json"),
     "state": os.path.join(HERE, "data", "state.json"),
     "audit": os.path.join(HERE, "data", "audit.jsonl"),
+    "files": os.path.join(HERE, "data", "inbox"),
+    "out": os.path.join(HERE, "data", "out"),
     "votes": os.environ.get("WA_POLL_VOTES_FILE", os.path.join(ROOT, "services", "wa-capture", "poll_votes.jsonl")),
     "cmd": os.environ.get("WA_CMD_FILE", os.path.join(ROOT, "agents", "wa-community", "data", "wa_commands.jsonl")),
     "res": os.environ.get("WA_RESULT_FILE", os.path.join(ROOT, "agents", "wa-community", "data", "wa_results.jsonl")),
@@ -143,9 +145,42 @@ class Agent:
             job["status"] = J.AWAITING_POLL
             self.audit("poll_requested", job_id=job["job_id"], field=poll["field"], options=poll["options"])
         else:
+            if job["kind"] in ("image", "pdf") and not self.prepare(job):
+                return
             job["status"] = J.AWAITING_CONFIRM
             self.audit("ready_for_s1", job_id=job["job_id"], options=job["options"],
-                       dry_run=bool(self.cfg.get("dry_run", True)))
+                       print_file=job.get("print_file"), dry_run=bool(self.cfg.get("dry_run", True)))
+
+    def process(self, files, paper, out_path):
+        import processing  # loaded only when needed, so the queue still runs if a library is missing
+        return processing.build_print_pdf(files, paper, out_path)
+
+    def prepare(self, job):
+        """Make the print-ready PDF. Returns False (job Failed) when nothing printable came out."""
+        job["status"] = J.PROCESSING
+        files = [(m["kind"], os.path.join(self.p["files"], m["file"])) for m in job["messages"] if m.get("file")]
+        os.makedirs(self.p["out"], exist_ok=True)
+        out_path = os.path.join(self.p["out"], job["job_id"] + ".pdf")
+        try:
+            rep = self.process(files, job["options"].get("paper", "A4"), out_path)
+        except Exception as e:
+            rep = {"files": [], "pages": 0, "fatal": f"{type(e).__name__}: {e}"}
+        bad = [f for f in rep.get("files", []) if f.get("error")]
+        self.audit("processed", job_id=job["job_id"], pages=rep.get("pages"), files=rep.get("files"),
+                   original_pdf=bool(rep.get("original_pdf")), fatal=rep.get("fatal"))
+        if not rep.get("pages"):
+            job["status"] = J.FAILED
+            job["error"] = rep.get("fatal") or "Could not read any of the files"
+            self.notice(job, f"{job['job_id']} ({J.describe(job)}) failed: the file could not be opened. "
+                             f"Please send it again.")
+            return False
+        job["print_file"] = rep.get("original_pdf") or out_path
+        job["pages"] = rep["pages"]
+        if bad:
+            job["warning"] = f"{len(bad)} file(s) could not be read and were skipped"
+            self.notice(job, f"{job['job_id']}: {len(bad)} file(s) could not be opened and will not print. "
+                             f"The rest is ready.")
+        return True
 
     def close_windows(self):
         win = self.cfg.get("group_window_sec", 12)
@@ -220,7 +255,28 @@ def print_status():
         print(f"{j['job_id']}  {t}  {j['status']:<22} {J.describe(j):<22} {j['options']}  {j.get('error') or ''}")
 
 
+def check():
+    ok = True
+    for mod in ("fitz", "cv2", "numpy", "PIL"):
+        try:
+            __import__(mod)
+            print("OK     ", mod)
+        except Exception as e:
+            ok = False
+            print("MISSING", mod, "-", e)
+    try:
+        import processing
+        exe = processing.tesseract_path()
+        print("OK      tesseract", exe) if exe else print("MISSING tesseract (rotation check will be skipped)")
+    except Exception as e:
+        print("MISSING processing -", e)
+    print("ALL OK" if ok else "FIX THE MISSING ITEMS")
+
+
 def main():
+    if "--check" in sys.argv:
+        check()
+        return
     if "--status" in sys.argv:
         print_status()
         return

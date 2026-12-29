@@ -40,7 +40,13 @@ def setup():
     p.update(cfg=os.path.join(d, "cfg.json"), jobs=os.path.join(d, "jobs.json"), state=os.path.join(d, "state.json"))
     json.dump(CFG, open(p["cfg"], "w"))
     clock = Clock()
-    return d, p, clock, Agent(p, clock)
+    a = Agent(p, clock)
+    a.process = fake_process
+    return d, p, clock, a
+
+
+def fake_process(files, paper, out_path):
+    return {"files": [{"file": f, "steps": ["fake"]} for _, f in files], "pages": len(files), "original_pdf": None}
 
 
 def answer_polls(p, agent):
@@ -107,7 +113,9 @@ def test_grouping_first_vote_and_ready():
 
         # restart keeps state and does not re-read old votes
         b = Agent(p, clock)
+        b.process = fake_process
         b.tick()
+        assert a.jobs[0]["print_file"].endswith(".pdf")
         assert [j["status"] for j in b.jobs] == [J.AWAITING_CONFIRM] * 3
     finally:
         shutil.rmtree(d)
@@ -134,6 +142,44 @@ def test_timeout_and_send_failure():
         append(p["votes"], {"poll_id": "P1", "voter": "x@lid", "selected": ["A4"]})  # late vote
         a.tick()
         assert a.jobs[0]["status"] == J.CANCELLED
+    finally:
+        shutil.rmtree(d)
+
+
+def test_real_processing_and_corrupt_file():
+    try:
+        import processing  # noqa: F401
+    except ImportError:
+        print("SKIP real processing (pymupdf/opencv not installed)")
+        return
+    import numpy as np, cv2
+    d, p, clock, a = setup()
+    del a.process  # use the real one
+    a.p["files"] = os.path.join(d, "files")
+    a.p["out"] = os.path.join(d, "out")
+    os.makedirs(a.p["files"])
+    img = np.full((900, 700, 3), 70, np.uint8)
+    cv2.rectangle(img, (100, 80), (600, 820), (240, 240, 235), -1)
+    for i in range(12):
+        cv2.putText(img, f"MODEL AB{100 + i}  QTY {i}", (130, 140 + i * 50), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (30, 30, 30), 2)
+    cv2.imwrite(os.path.join(a.p["files"], "good.jpg"), img)
+    open(os.path.join(a.p["files"], "bad.jpg"), "wb").write(b"not an image")
+    open(os.path.join(a.p["files"], "bad.pdf"), "wb").write(b"%PDF-1.4 broken")
+    append(p["inbox"], {"msg_id": "g", "sender": "s@lid", "kind": "image", "file": "good.jpg"},
+           {"msg_id": "b", "sender": "s@lid", "kind": "image", "file": "bad.jpg"},
+           {"msg_id": "c", "sender": "t@lid", "kind": "pdf", "file": "bad.pdf"})
+    try:
+        a.tick(); clock.t += 13; a.tick()
+        pids = list(answer_polls(p, a).values())
+        append(p["votes"], {"poll_id": pids[0], "voter": "x", "selected": ["A4"]},
+               {"poll_id": pids[1], "voter": "x", "selected": ["A5"]})
+        a.tick()
+        good, bad = a.jobs
+        assert good["status"] == J.AWAITING_CONFIRM and good["pages"] == 1 and "warning" in good, good
+        assert os.path.exists(good["print_file"])
+        assert bad["status"] == J.FAILED, bad
+        notes = [c["text"] for c in lines(p["cmd"]) if c["op"] == "send-group"]
+        assert any("could not be opened" in n for n in notes) and any("failed" in n for n in notes), notes
     finally:
         shutil.rmtree(d)
 
