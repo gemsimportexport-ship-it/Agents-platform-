@@ -7,7 +7,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getAggregateVotesInPollMessage } from '@whiskeysockets/baileys';
+import crypto from 'crypto';
 import * as wdbg from './wa-debug.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -50,8 +50,27 @@ export const pollOps = {
   'send-poll': (sock, cmd) => doSendPoll(sock, cmd.group_jid, cmd.question, cmd.options),
 };
 
+// Option names of the stored poll message (any poll version).
+function pollOptions(pollMsg) {
+  const m = pollMsg || {};
+  const c = m.pollCreationMessage || m.pollCreationMessageV2 || m.pollCreationMessageV3 || {};
+  return (c.options || []).map((o) => o.optionName || '');
+}
+
+// WhatsApp sends each chosen option as sha256(option name). Baileys' own helper
+// compares these as text and fails when the hash arrives as a plain byte array,
+// which gives "Unknown". So we compare hex strings ourselves. Exported for tests.
+export function matchSelected(pollMsg, selectedOptions) {
+  const byHash = new Map(pollOptions(pollMsg).map((n) =>
+    [crypto.createHash('sha256').update(Buffer.from(n, 'utf8')).digest('hex'), n]));
+  return (selectedOptions || []).map((h) => {
+    const hex = Buffer.from(h).toString('hex');
+    return byHash.get(hex) || `unknown:${hex.slice(0, 12)}`;
+  });
+}
+
 // Turn one messages.update entry into zero or more vote records. Exported for tests.
-export function votesFromUpdate(up, getPoll, meJid) {
+export function votesFromUpdate(up, getPoll) {
   const updates = up && up.update && up.update.pollUpdates;
   if (!updates || !updates.length) return [];
   const pollMsg = getPoll(up.key);
@@ -59,9 +78,8 @@ export function votesFromUpdate(up, getPoll, meJid) {
   const out = [];
   for (const pu of updates) {
     try {
-      const agg = getAggregateVotesInPollMessage({ message: pollMsg, pollUpdates: [pu] }, meJid);
       const voter = (pu.pollUpdateMessageKey && (pu.pollUpdateMessageKey.participant || pu.pollUpdateMessageKey.remoteJid)) || null;
-      const selected = agg.filter((a) => a.voters && a.voters.length).map((a) => a.name);
+      const selected = matchSelected(pollMsg, pu.vote && pu.vote.selectedOptions);
       out.push({ poll_id: up.key.id, group: up.key.remoteJid, voter, selected,
                  vote_ts: Number(pu.senderTimestampMs) || null, seen_at: new Date().toISOString() });
     } catch (e) {
@@ -75,7 +93,7 @@ export function attachPollListener(sock) {
   sock.ev.on('messages.update', (updates) => {
     for (const up of updates) {
       try {
-        const recs = votesFromUpdate(up, (k) => wdbg.getStored(k), sock.user && sock.user.id);
+        const recs = votesFromUpdate(up, (k) => wdbg.getStored(k));
         for (const r of recs) { appendVote(r); log('vote', JSON.stringify(r)); }
       } catch (e) { log('poll listener error:', e.message); }
     }
