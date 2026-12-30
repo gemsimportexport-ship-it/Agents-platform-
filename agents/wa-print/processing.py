@@ -53,6 +53,13 @@ def _valid_quad(q, area, scale, max_frac):
     return 0.20 * area < a < max_frac * area and min(sides) > 0.15 * np.sqrt(area)
 
 
+def hugs_frame(q, w, h, tol=0.02):
+    """True when 3+ corners sit on the photo's border: that is the photo's own frame, not a sheet of paper."""
+    q = np.asarray(q, dtype="float32")
+    on = sum(1 for x, y in q if x <= tol * w or x >= (1 - tol) * w or y <= tol * h or y >= (1 - tol) * h)
+    return on >= 3
+
+
 def _quad_from_contours(cnts, area, scale, max_frac=0.90):
     for c in sorted(cnts, key=cv2.contourArea, reverse=True)[:5]:
         hull = cv2.convexHull(c)
@@ -155,13 +162,14 @@ def find_by_lines(bgr, min_score=0.35):
     return q / scale
 
 
-def find_document(bgr):
+def find_document(bgr, with_name=False):
     """4 corners of the paper, or None when no clear paper is found."""
-    for finder in (find_by_edges, find_by_lines, find_by_brightness):
+    h, w = bgr.shape[:2]
+    for name, finder in (("edges", find_by_edges), ("lines", find_by_lines), ("brightness", find_by_brightness)):
         q = finder(bgr)
-        if q is not None:
-            return q
-    return None
+        if q is not None and not hugs_frame(q, w, h):
+            return (q, name) if with_name else q
+    return (None, None) if with_name else None
 
 
 def flatten(bgr, quad):
@@ -243,10 +251,10 @@ def scan_image(bgr, find_paper=True):
     steps = []
     cropped = False
     if find_paper:
-        quad = find_document(bgr)
+        quad, how = find_document(bgr, with_name=True)
         if quad is not None:
             bgr = trim_edges(flatten(bgr, quad))
-            steps.append("paper found, cropped and flattened")
+            steps.append(f"paper found ({how}), cropped and flattened")
             cropped = True
         else:
             steps.append("no paper edge found, full image used")
