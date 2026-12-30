@@ -71,6 +71,7 @@ def test_text_classifier():
     assert J.classify_text("1. RX100\n2. RX200, RX300")[1] == ["RX100", "RX200", "RX300"]
     assert J.classify_text("please call me tomorrow")[0] == "notes"
     assert J.classify_text("ok")[0] == "notes"
+    assert J.classify_text("AB100\nIQOO Z9.")[1] == ["AB100", "IQOO Z9"]
     assert J.classify_text("Redmi 13C\nMi 15\nA70 pro\nIQOO Z9")[0] == "models"
     assert J.classify_text("send the boxes tomorrow please")[0] == "notes"
     assert J.classify_text("meet at 5pm today")[0] == "notes"
@@ -209,6 +210,8 @@ def test_layouts():
             doc = fitz.open(os.path.join(d, mode + ".pdf"))
             text = doc[0].get_text()
             assert all(n in text for n in names), "an item is missing from the page"
+            if mode == "order":
+                assert "MODELS" in text and "QTY." in text
         # a few items too many for the big font: the font shrinks instead of adding a page
         for n in range(20, 80):
             items = [f"RX{5000 + i}" for i in range(n)]

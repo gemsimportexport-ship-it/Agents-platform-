@@ -40,6 +40,7 @@ def split_items(text):
     out = []
     for p in parts:
         p = re.sub(r"^\s*(?:\d+[.)]\s+|[-*\u2022]\s*)", "", p).strip()  # drop '1. ' / '- ' bullets
+        p = p.rstrip(".:")                                                # 'IQOO Z9.' -> 'IQOO Z9'
         if p:
             out.append(p)
     return out
@@ -52,7 +53,10 @@ def _looks_like_model(item):
         return False
     if any(_MODEL_RE.match(w) for w in t):
         return True
-    return len(t) == 2 and t[0].isalpha() and t[1].isdigit() and len(t[1]) <= 4   # 'Mi 15'
+    if len(t) == 2 and t[0].isalpha() and t[1].isdigit() and len(t[1]) <= 4:   # 'Mi 15'
+        return True
+    mixed = lambda w: any(c.isalpha() for c in w) and any(c.isdigit() for c in w)
+    return len(t) == 2 and (mixed(t[0]) or mixed(t[1])) and t[0].isalnum() and t[1].isalnum()  # 'IQOO Z9'
 
 
 def classify_text(text):
