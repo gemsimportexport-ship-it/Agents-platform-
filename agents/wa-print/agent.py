@@ -11,7 +11,9 @@ Run:  python agent.py          (loop)      python agent.py --status   (print the
 """
 import json
 import os
+import secrets
 import sys
+import threading
 import time
 import uuid
 
@@ -96,8 +98,13 @@ def read_new_lines(path, offset):
     return out, offset + end + 1
 
 
+CLAIM_TIMEOUT = 600   # S1 got a job but never answered for 10 minutes: offer it again
+
+
 class Agent:
     def __init__(self, paths=None, clock=time.time):
+        self.lock = threading.RLock()   # the S1 web service and the main loop share the queue
+        self.printer_problem = ""
         self.p = dict(P, **(paths or {}))
         self.now = clock
         self.cfg = load_json(self.p["cfg"], {})
@@ -162,6 +169,63 @@ class Agent:
             job, created, events = J.add_message(self.jobs, rec, self.now(), self.cfg.get("group_window_sec", 12))
             for ev, data in events:
                 self.audit(ev, **data)
+
+    # ---------- S1 print station (called by s1_server) ----------
+    def s1_next(self, worker, problem):
+        if problem != self.printer_problem:
+            self.printer_problem = problem
+            self.audit("printer_problem" if problem else "printer_ok", worker=worker, problem=problem)
+        now = self.now()
+        waiting = [j for j in self.jobs if j["status"] == J.AWAITING_CONFIRM
+                   and (not j.get("claimed_at") or now - j["claimed_at"] > CLAIM_TIMEOUT)]
+        if not waiting:
+            return None
+        j = min(waiting, key=lambda x: x["received_at"])
+        j["claimed_at"] = now
+        self.audit("offered_to_s1", job_id=j["job_id"], worker=worker)
+        return {"job_id": j["job_id"], "paper": j["options"].get("paper", "A4"), "pages": j.get("pages", 1),
+                "what": J.describe(j), "dry_run": bool(self.cfg.get("dry_run", True))}
+
+    def s1_file(self, job_id):
+        j = self.job(job_id)
+        if not j or j["status"] not in (J.AWAITING_CONFIRM, J.PRINTING) or not j.get("print_file"):
+            return None
+        try:
+            with open(j["print_file"], "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def s1_status(self, job_id, status):
+        j = self.job(job_id)
+        if not j or status != "printing" or j["status"] not in (J.AWAITING_CONFIRM, J.PRINTING):
+            return False
+        j["status"] = J.PRINTING
+        self.audit("confirmed_on_s1", job_id=job_id)
+        return True
+
+    def s1_result(self, job_id, body):
+        j = self.job(job_id)
+        if not j or j["status"] not in (J.AWAITING_CONFIRM, J.PRINTING):
+            return False
+        what = f"{j['job_id']} ({J.describe(j)})"
+        if body.get("ok"):
+            j["status"], j["printed_at"] = J.COMPLETED, self.now()
+            if body.get("dry_run"):
+                j["error"] = "dry run: nothing was printed"
+                self.audit("completed_dry_run", job_id=job_id)
+            else:
+                self.audit("printed", job_id=job_id, pages=j.get("pages"))
+                self.notice(j, f"{what} printed on {j['options'].get('paper', 'A4')}.")
+        elif body.get("cancelled"):
+            j["status"], j["error"] = J.CANCELLED, "Cancelled on S1"
+            self.audit("cancelled_on_s1", job_id=job_id)
+            self.notice(j, f"{what} was cancelled on S1.")
+        else:
+            j["status"], j["error"] = J.FAILED, str(body.get("error") or "Print failed")[:300]
+            self.audit("print_failed", job_id=job_id, error=j["error"])
+            self.notice(j, f"{what} could not be printed: {j['error']}")
+        return True
 
     def ask_next(self, job):
         J.apply_defaults(job, self.cfg)
@@ -294,6 +358,10 @@ class Agent:
                            f"{self.cfg.get('poll_timeout_min', 30)} minutes. Please send the files again.")
 
     def tick(self):
+        with self.lock:
+            self._tick()
+
+    def _tick(self):
         self.cfg = load_json(self.p["cfg"], self.cfg)
         self.take_inbox()
         self.close_windows()
@@ -308,6 +376,15 @@ def print_status():
     for j in load_json(P["jobs"], []):
         t = time.strftime("%d-%m %H:%M:%S", time.localtime(j["received_at"]))
         print(f"{j['job_id']}  {t}  {j['status']:<22} {J.describe(j):<22} {j['options']}  {j.get('error') or ''}")
+
+
+def get_token():
+    path = os.path.join(HERE, "data", "s1_token.txt")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path) or not open(path).read().strip():
+        with open(path, "w") as f:
+            f.write(secrets.token_urlsafe(24))
+    return open(path).read().strip()
 
 
 def check():
@@ -348,6 +425,9 @@ def preview():
 
 
 def main():
+    if "--token" in sys.argv:
+        print(get_token())
+        return
     if "--preview" in sys.argv:
         os.startfile(preview()) if os.name == "nt" else preview()
         return
@@ -367,6 +447,15 @@ def main():
         print("config.json has no group_jid")
         return
     a.audit("agent_started", dry_run=bool(a.cfg.get("dry_run", True)), group=a.cfg["group_jid"])
+    port = int(a.cfg.get("s1_port", 4388))
+    try:
+        import s1_server
+        s1_server.start(a, "0.0.0.0", port, get_token())
+        a.audit("s1_service_started", port=port)
+        print("S1 service listening on port", port, flush=True)
+    except OSError as e:
+        print("Could not open the S1 port", port, "-", e, flush=True)
+        a.audit("s1_service_failed", port=port, error=str(e))
     print("wa-print agent running. group", a.cfg["group_jid"], "dry_run", a.cfg.get("dry_run", True), flush=True)
     while True:
         try:

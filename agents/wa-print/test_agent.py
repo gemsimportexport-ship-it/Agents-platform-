@@ -251,6 +251,72 @@ def test_text_job_gets_layout():
         shutil.rmtree(d)
 
 
+def test_s1_flow_over_http():
+    import importlib.util
+    import threading
+    import urllib.error
+    import urllib.request
+    import s1_server
+    d, p, clock, a = setup()
+    pdf = os.path.join(d, "x.pdf")
+    open(pdf, "wb").write(b"%PDF-1.4 fake")
+    try:
+        def mkjob(jid, status, t):
+            return {"job_id": jid, "sender": "s", "sender_name": "", "kind": "image", "messages": [{"file": "a.jpg"}],
+                    "status": status, "options": {"paper": "A5"}, "polls": [], "received_at": t,
+                    "last_msg_at": t, "printed_at": None, "error": None, "print_file": pdf, "pages": 2}
+        a.jobs += [mkjob("J2", J.AWAITING_CONFIRM, 20), mkjob("J1", J.AWAITING_CONFIRM, 10), mkjob("J3", J.AWAITING_POLL, 5)]
+        srv = s1_server.start(a, "127.0.0.1", 0, "secret")
+        port = srv.server_address[1]
+        spec = importlib.util.spec_from_file_location("s1h", os.path.join(HERE, "s1", "s1_print_helper.py"))
+        h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+        h.CFG = {"url": f"http://127.0.0.1:{port}", "token": "secret"}
+        # wrong token is refused
+        bad = dict(h.CFG, token="nope")
+        old = h.CFG; h.CFG = bad
+        try:
+            h.fetch_next(); assert False, "should be refused"
+        except urllib.error.HTTPError as e:
+            assert e.code == 401
+        h.CFG = old
+        job = h.fetch_next("Printer is out of paper")
+        assert job["job_id"] == "J1" and job["paper"] == "A5" and job["pages"] == 2 and job["dry_run"] is True
+        assert a.printer_problem == "Printer is out of paper"
+        assert h.fetch_next()["job_id"] == "J2"       # J1 is already offered: next job
+        assert h.fetch_next() is None                 # J3 is still waiting for a vote: never offered
+        assert h.download_pdf("J1").startswith(b"%PDF")
+        try:
+            h.download_pdf("J3"); assert False
+        except urllib.error.HTTPError as e:
+            assert e.code == 404
+        h.report_status("J1", "printing")
+        assert a.job("J1")["status"] == J.PRINTING
+        h.report_result("J1", ok=True)
+        assert a.job("J1")["status"] == J.COMPLETED and a.job("J1")["printed_at"]
+        h.report_result("J2", ok=False, cancelled=True)
+        assert a.job("J2")["status"] == J.CANCELLED
+        notes = [c["text"] for c in lines(p["cmd"]) if c["op"] == "send-group"]
+        assert any("J1" in n and "printed" in n for n in notes) and any("J2" in n and "cancelled" in n for n in notes)
+        try:
+            h.report_result("J1", ok=False, error="late"); assert False
+        except urllib.error.HTTPError as e:
+            assert e.code == 409                       # a finished job cannot change again
+        # S1 never answered: the job is offered again after 10 minutes
+        a.jobs.append(mkjob("J4", J.AWAITING_CONFIRM, 30))
+        assert h.fetch_next()["job_id"] == "J4"
+        assert h.fetch_next() is None
+        clock.t += 601
+        assert h.fetch_next()["job_id"] == "J4"
+        h.report_result("J4", ok=False, error="Printer is OFFLINE")
+        assert a.job("J4")["status"] == J.FAILED and "OFFLINE" in a.job("J4")["error"]
+        # helper picture maths
+        assert h.fit_box(1000, 2000, 500, 500) == (125, 0, 250, 500)
+        assert h.turn_for_paper(2000, 1000, 500, 800) is True and h.turn_for_paper(1000, 2000, 500, 800) is False
+        srv.shutdown()
+    finally:
+        shutil.rmtree(d)
+
+
 def test_duplicate_message_and_second_instance():
     from agent import acquire_single_instance
     d, p, clock, a = setup()
