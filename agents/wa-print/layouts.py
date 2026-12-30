@@ -53,7 +53,7 @@ def plan(items, paper, mode):
         cols = min(MAX_COLS, int(uw // need))
         if cols >= 1 and rows >= 1:
             # use as many columns as the items can fill, so cells stay wide and nothing is cramped
-            cols = max(1, min(cols, -(-len(items) // rows) if len(items) > rows else cols))
+            cols = max(1, min(cols, -(-len(items) // rows)))
             per_page = rows * cols
             pages = -(-len(items) // per_page)
             cand = (pages, -min(size, COMFORT_FONT), cols, -size)
