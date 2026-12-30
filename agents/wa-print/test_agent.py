@@ -42,7 +42,12 @@ def setup():
     clock = Clock()
     a = Agent(p, clock)
     a.process = fake_process
+    a.layout = fake_layout
     return d, p, clock, a
+
+
+def fake_layout(items, paper, mode, out_path):
+    return {"pages": 1, "cols": 1, "size": 12.0, "items": len(items)}
 
 
 def fake_process(files, paper, out_path):
@@ -66,6 +71,9 @@ def test_text_classifier():
     assert J.classify_text("1. RX100\n2. RX200, RX300")[1] == ["RX100", "RX200", "RX300"]
     assert J.classify_text("please call me tomorrow")[0] == "notes"
     assert J.classify_text("ok")[0] == "notes"
+    assert J.classify_text("Redmi 13C\nMi 15\nA70 pro\nIQOO Z9")[0] == "models"
+    assert J.classify_text("send the boxes tomorrow please")[0] == "notes"
+    assert J.classify_text("meet at 5pm today")[0] == "notes"
     assert J.classify_text("")[0] == "notes"
 
 
@@ -114,6 +122,7 @@ def test_grouping_first_vote_and_ready():
         # restart keeps state and does not re-read old votes
         b = Agent(p, clock)
         b.process = fake_process
+        b.layout = fake_layout
         b.tick()
         assert a.jobs[0]["print_file"].endswith(".pdf")
         assert [j["status"] for j in b.jobs] == [J.AWAITING_CONFIRM] * 3
@@ -180,6 +189,61 @@ def test_real_processing_and_corrupt_file():
         assert bad["status"] == J.FAILED, bad
         notes = [c["text"] for c in lines(p["cmd"]) if c["op"] == "send-group"]
         assert any("could not be opened" in n for n in notes) and any("failed" in n for n in notes), notes
+    finally:
+        shutil.rmtree(d)
+
+
+def test_layouts():
+    try:
+        import layouts as L
+        import fitz
+    except ImportError:
+        print("SKIP layouts (pymupdf not installed)")
+        return
+    d = tempfile.mkdtemp()
+    try:
+        names = [f"AB{1000 + i}-PRO" for i in range(61)]
+        for mode in ("order", "normal"):
+            r = L.build_layout_pdf(names, "A4", mode, os.path.join(d, mode + ".pdf"))
+            assert r["pages"] == 1, r
+            doc = fitz.open(os.path.join(d, mode + ".pdf"))
+            text = doc[0].get_text()
+            assert all(n in text for n in names), "an item is missing from the page"
+        # a few items too many for the big font: the font shrinks instead of adding a page
+        for n in range(20, 80):
+            items = [f"RX{5000 + i}" for i in range(n)]
+            r = L.build_layout_pdf(items, "A5", "normal", os.path.join(d, "x.pdf"))
+            fewer = L.plan(items, "A5", "normal")
+            assert fewer["pages"] == r["pages"]
+        big = [f"MODEL-{i:04d}" for i in range(400)]
+        r = L.build_layout_pdf(big, "A4", "order", os.path.join(d, "big.pdf"))
+        assert r["pages"] >= 2 and r["size"] >= 8.0
+        doc = fitz.open(os.path.join(d, "big.pdf"))
+        assert all(f"MODEL-{i:04d}" in "".join(p.get_text() for p in doc) for i in (0, 199, 399))
+        # one long text must still produce a page, never crash
+        L.build_layout_pdf(["X" * 90], "A5", "normal", os.path.join(d, "long.pdf"))
+    finally:
+        shutil.rmtree(d)
+
+
+def test_text_job_gets_layout():
+    d, p, clock, a = setup()
+    seen = {}
+
+    def spy(items, paper, mode, out_path):
+        seen.update(items=items, paper=paper, mode=mode)
+        return {"pages": 2, "cols": 3, "size": 14.0, "items": len(items)}
+    a.layout = spy
+    try:
+        append(p["inbox"], {"msg_id": "t1", "sender": "s@lid", "kind": "text", "text": "AB100\nAB200"},
+               {"msg_id": "t2", "sender": "s@lid", "kind": "text", "text": "AB300"})
+        a.tick(); clock.t += 13; a.tick()
+        pid = list(answer_polls(p, a).values())[0]
+        append(p["votes"], {"poll_id": pid, "voter": "x", "selected": ["Normal Print"]})
+        a.tick()
+        j = a.jobs[0]
+        assert seen["items"] == ["AB100", "AB200", "AB300"] and seen["mode"] == "normal" and seen["paper"] == "A4"
+        assert j["status"] == J.AWAITING_CONFIRM and j["pages"] == 2 and j["print_file"].endswith(".pdf")
     finally:
         shutil.rmtree(d)
 

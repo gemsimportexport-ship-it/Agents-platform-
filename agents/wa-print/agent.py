@@ -177,6 +177,8 @@ class Agent:
         else:
             if job["kind"] in ("image", "pdf") and not self.prepare(job):
                 return
+            if job["kind"] == "text" and not self.prepare_text(job):
+                return
             job["status"] = J.AWAITING_CONFIRM
             self.audit("ready_for_s1", job_id=job["job_id"], options=job["options"],
                        print_file=job.get("print_file"), dry_run=bool(self.cfg.get("dry_run", True)))
@@ -184,6 +186,29 @@ class Agent:
     def process(self, files, paper, out_path):
         import processing  # loaded only when needed, so the queue still runs if a library is missing
         return processing.build_print_pdf(files, paper, out_path)
+
+    def layout(self, items, paper, mode, out_path):
+        import layouts
+        return layouts.build_layout_pdf(items, paper, mode, out_path)
+
+    def prepare_text(self, job):
+        """Make the Order List / Normal Print PDF from the model numbers. False = job Failed."""
+        job["status"] = J.PROCESSING
+        items = [i for m in job["messages"] for i in m.get("items", [])]
+        mode = "order" if job["options"].get("print_type") == "Order List" else "normal"
+        os.makedirs(self.p["out"], exist_ok=True)
+        out_path = os.path.join(self.p["out"], job["job_id"] + ".pdf")
+        try:
+            rep = self.layout(items, job["options"].get("paper", "A4"), mode, out_path)
+        except Exception as e:
+            job["status"] = J.FAILED
+            job["error"] = f"Layout failed: {type(e).__name__}: {e}"
+            self.audit("layout_failed", job_id=job["job_id"], error=job["error"])
+            self.notice(job, f"{job['job_id']} failed: the list could not be laid out. Please send it again.")
+            return False
+        self.audit("laid_out", job_id=job["job_id"], mode=mode, **rep)
+        job["print_file"], job["pages"] = out_path, rep["pages"]
+        return True
 
     def prepare(self, job):
         """Make the print-ready PDF. Returns False (job Failed) when nothing printable came out."""

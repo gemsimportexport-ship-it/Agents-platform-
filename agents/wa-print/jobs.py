@@ -45,12 +45,22 @@ def split_items(text):
     return out
 
 
+def _looks_like_model(item):
+    """'AB123', 'Redmi 13C', 'Mi 15', 'A70 pro' count as models. Plain sentences do not."""
+    t = item.split()
+    if not t or len(t) > 3:
+        return False
+    if any(_MODEL_RE.match(w) for w in t):
+        return True
+    return len(t) == 2 and t[0].isalpha() and t[1].isdigit() and len(t[1]) <= 4   # 'Mi 15'
+
+
 def classify_text(text):
     """Return ('models', [items]) when the message is mostly model numbers, else ('notes', [])."""
     items = split_items(text)
     if not items:
         return "notes", []
-    models = [i for i in items if _MODEL_RE.match(i.split()[0]) and len(i.split()) <= 3]
+    models = [i for i in items if _looks_like_model(i)]
     if len(models) >= 1 and len(models) >= 0.6 * len(items):
         return "models", items
     return "notes", []
