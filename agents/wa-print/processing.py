@@ -37,23 +37,66 @@ def _order(pts):
     return np.array([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]], dtype="float32")
 
 
-def find_document(bgr):
-    """Return the 4 corners of the paper in the photo, or None when no clear paper edge is found."""
+def _small(bgr, side=800):
     h, w = bgr.shape[:2]
-    scale = 800.0 / max(h, w)
-    small = cv2.resize(bgr, (int(w * scale), int(h * scale))) if scale < 1 else bgr.copy()
-    scale = min(scale, 1.0)
-    gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    edges = cv2.dilate(cv2.Canny(gray, 50, 150), np.ones((5, 5), np.uint8))
-    cnts, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    area = small.shape[0] * small.shape[1]
+    scale = min(1.0, side / max(h, w))
+    return (cv2.resize(bgr, (int(w * scale), int(h * scale))) if scale < 1 else bgr.copy()), scale
+
+
+def _quad_from_contours(cnts, area, scale, max_frac=0.90):
     for c in sorted(cnts, key=cv2.contourArea, reverse=True)[:5]:
         hull = cv2.convexHull(c)
         approx = cv2.approxPolyDP(hull, 0.02 * cv2.arcLength(hull, True), True)
         a = cv2.contourArea(approx)
-        if len(approx) == 4 and 0.20 * area < a < 0.98 * area:
+        if len(approx) == 4 and 0.20 * area < a < max_frac * area:
             return _order(approx.reshape(4, 2).astype("float32") / scale)
     return None
+
+
+def find_by_edges(bgr):
+    small, scale = _small(bgr)
+    gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+    edges = cv2.dilate(cv2.Canny(gray, 50, 150), np.ones((5, 5), np.uint8))
+    cnts, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    return _quad_from_contours(cnts, small.shape[0] * small.shape[1], scale)
+
+
+def find_by_brightness(bgr):
+    """A sheet of paper is the biggest bright, even area. Works when the paper is held in a
+    hand or lies on a busy desk, where edge lines are broken."""
+    small, scale = _small(bgr)
+    h, w = small.shape[:2]
+    gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (9, 9), 0)
+    t, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # keep only clearly bright pixels that are also low in colour (paper is white/grey)
+    sat = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1]
+    mask = ((gray > max(t, 120)) & (sat < 70)).astype(np.uint8) * 255
+    k = max(5, w // 40) | 1
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k * 2 + 1, k * 2 + 1)))
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)
+    area = h * w
+    ca = cv2.contourArea(c)
+    if not (0.12 * area < ca < 0.80 * area):
+        return None
+    quad = _quad_from_contours([c], area, scale, max_frac=0.80)
+    if quad is not None:
+        return quad
+    # not a clean 4-corner shape (a thumb covers one side): use the tilted bounding box,
+    # but only when the blob really fills it (a rectangle, not a scattered shape)
+    rect = cv2.minAreaRect(c)
+    if ca < 0.75 * rect[1][0] * rect[1][1]:
+        return None
+    return _order(cv2.boxPoints(rect).astype("float32") / scale)
+
+
+def find_document(bgr):
+    """4 corners of the paper, or None when no clear paper is found."""
+    q = find_by_edges(bgr)
+    return q if q is not None else find_by_brightness(bgr)
 
 
 def flatten(bgr, quad):
