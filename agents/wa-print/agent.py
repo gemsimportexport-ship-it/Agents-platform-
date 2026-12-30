@@ -303,7 +303,29 @@ def check():
     print("ALL OK" if ok else "FIX THE MISSING ITEMS")
 
 
+def preview():
+    """Save one PNG per page of every print-ready file, so the result can be looked at / sent as a picture."""
+    import fitz
+    out = os.path.join(HERE, "data", "preview")
+    os.makedirs(out, exist_ok=True)
+    n = 0
+    for j in load_json(P["jobs"], []):
+        pf = j.get("print_file")
+        if not pf or not os.path.exists(pf):
+            continue
+        doc = fitz.open(pf)
+        for i, page in enumerate(doc):
+            name = os.path.join(out, f"{j['job_id']}_p{i + 1}.png")
+            page.get_pixmap(dpi=60).save(name)
+            n += 1
+    print(n, "preview pictures saved in", out)
+    return out
+
+
 def main():
+    if "--preview" in sys.argv:
+        os.startfile(preview()) if os.name == "nt" else preview()
+        return
     if "--check" in sys.argv:
         check()
         return
