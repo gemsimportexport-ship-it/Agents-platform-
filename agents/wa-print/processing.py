@@ -43,13 +43,24 @@ def _small(bgr, side=800):
     return (cv2.resize(bgr, (int(w * scale), int(h * scale))) if scale < 1 else bgr.copy()), scale
 
 
+def _valid_quad(q, area, scale, max_frac):
+    """4 different corners that really enclose a big, not-skinny area."""
+    q = np.asarray(q, dtype="float32")
+    if len({tuple(np.round(p)) for p in q}) < 4:
+        return False
+    a = cv2.contourArea((q * scale).astype("float32"))
+    sides = [np.linalg.norm(q[i] - q[(i + 1) % 4]) * scale for i in range(4)]
+    return 0.20 * area < a < max_frac * area and min(sides) > 0.15 * np.sqrt(area)
+
+
 def _quad_from_contours(cnts, area, scale, max_frac=0.90):
     for c in sorted(cnts, key=cv2.contourArea, reverse=True)[:5]:
         hull = cv2.convexHull(c)
         approx = cv2.approxPolyDP(hull, 0.02 * cv2.arcLength(hull, True), True)
-        a = cv2.contourArea(approx)
-        if len(approx) == 4 and 0.20 * area < a < max_frac * area:
-            return _order(approx.reshape(4, 2).astype("float32") / scale)
+        if len(approx) == 4:
+            q = _order(approx.reshape(4, 2).astype("float32"))
+            if _valid_quad(q, area, 1.0, max_frac):
+                return q / scale
     return None
 
 
@@ -82,6 +93,9 @@ def find_by_brightness(bgr):
     ca = cv2.contourArea(c)
     if not (0.12 * area < ca < 0.80 * area):
         return None
+    x, y, bw, bh = cv2.boundingRect(c)
+    if bw > 0.97 * w or bh > 0.97 * h:   # touches both sides of the photo: not a sheet of paper
+        return None
     quad = _quad_from_contours([c], area, scale, max_frac=0.80)
     if quad is not None:
         return quad
@@ -93,10 +107,61 @@ def find_by_brightness(bgr):
     return _order(cv2.boxPoints(rect).astype("float32") / scale)
 
 
+def _edge_scores(gray, vertical, step=5, thr=18):
+    """For every column (vertical=True) or row: how many pixels along it sit on a clear
+    brightness step. A paper edge scores high even if a hand hides part of it."""
+    g = gray if vertical else gray.T
+    box = cv2.blur(g, (step, 1))
+    d = np.zeros_like(g)
+    d[:, step:-step] = box[:, 2 * step:] - box[:, :-2 * step]
+    return (np.abs(d) > thr).sum(axis=0).astype(np.float32)
+
+
+def _peak(score, lo, hi, n, first=False):
+    """Strongest edge between lo and hi. With first=True: the nearest-to-lo edge that is
+    almost as strong (so the paper's bottom wins over a laptop base further down)."""
+    lo, hi = int(max(lo, 0)), int(min(hi, len(score)))
+    if hi - lo < 3:
+        return None, 0.0
+    sm = np.convolve(score, np.ones(5) / 5, mode="same")
+    seg = sm[lo:hi]
+    i = int(np.argmax(seg))
+    if first:
+        strong = np.where((seg >= 0.75 * seg[i]) & (seg >= np.roll(seg, 1)) & (seg >= np.roll(seg, -1)))[0]
+        if len(strong):
+            i = int(strong[0])
+    return lo + i, float(seg[i] / n)
+
+
+def find_by_lines(bgr, min_score=0.35):
+    """Find the paper from its long straight edges. Works when a hand covers part of one side
+    or a white laptop sits next to the paper. Result is an upright (not tilted) rectangle."""
+    small, scale = _small(bgr)
+    H, W = small.shape[:2]
+    gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
+    sv, sh = _edge_scores(gray, True), _edge_scores(gray, False)
+    m = 0.02
+    x0, fl = _peak(sv, m * W, 0.45 * W, H)
+    x1, fr = _peak(sv, 0.55 * W, (1 - m) * W, H)
+    y0, ft = _peak(sh, m * H, 0.40 * H, W)
+    y1, fb = _peak(sh, 0.50 * H, (1 - m) * H, W, first=True)
+    if None in (x0, x1, y0, y1) or min(fl, fr, ft, fb) < min_score:
+        return None
+    if (x1 - x0) < 0.40 * W or (y1 - y0) < 0.35 * H or (x1 - x0) * (y1 - y0) > 0.92 * W * H:
+        return None
+    pad = 0.025 * W   # the located edge can be a few pixels inside the paper; never cut writing
+    x0, x1, y0 = max(0, x0 - pad), min(W - 1, x1 + pad), max(0, y0 - pad)
+    q = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype="float32")
+    return q / scale
+
+
 def find_document(bgr):
     """4 corners of the paper, or None when no clear paper is found."""
-    q = find_by_edges(bgr)
-    return q if q is not None else find_by_brightness(bgr)
+    for finder in (find_by_edges, find_by_lines, find_by_brightness):
+        q = finder(bgr)
+        if q is not None:
+            return q
+    return None
 
 
 def flatten(bgr, quad):
@@ -176,11 +241,13 @@ def limit_size(img, side=MAX_SIDE):
 def scan_image(bgr, find_paper=True):
     """Returns (grayscale page, list of steps applied)."""
     steps = []
+    cropped = False
     if find_paper:
         quad = find_document(bgr)
         if quad is not None:
             bgr = trim_edges(flatten(bgr, quad))
             steps.append("paper found, cropped and flattened")
+            cropped = True
         else:
             steps.append("no paper edge found, full image used")
     gray = limit_size(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
@@ -191,6 +258,14 @@ def scan_image(bgr, find_paper=True):
     elif note:
         steps.append(note)
     gray = scan_style(gray)
+    if cropped:
+        # the crop can include a thin strip of background at the border: make it white
+        h, w = gray.shape[:2]
+        b = max(2, int(0.015 * min(h, w)))
+        gray[:b, :] = 255
+        gray[-b:, :] = 255
+        gray[:, :b] = 255
+        gray[:, -b:] = 255
     steps.append("shadows removed, black and white, high contrast")
     return gray, steps
 
