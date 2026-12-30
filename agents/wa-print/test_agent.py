@@ -285,6 +285,8 @@ def test_s1_flow_over_http():
         assert h.fetch_next()["job_id"] == "J2"       # J1 is already offered: next job
         assert h.fetch_next() is None                 # J3 is still waiting for a vote: never offered
         assert h.download_pdf("J1").startswith(b"%PDF")
+        code, src = h.call("GET", "/helper", raw=True)
+        assert code == 200 and b"def run_job" in src
         try:
             h.download_pdf("J3"); assert False
         except urllib.error.HTTPError as e:

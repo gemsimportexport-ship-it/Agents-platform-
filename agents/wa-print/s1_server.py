@@ -8,11 +8,13 @@ from every other service on the VPS.
   GET  /ping
   GET  /next?worker=S1&problem=<text>   -> the next job to show on S1 (204 when none)
   GET  /file/<job_id>                   -> the PDF to print
+  GET  /helper                          -> the current S1 helper program (so S1 can install/update itself)
   POST /status/<job_id>   {"status": "printing"}
   POST /result/<job_id>   {"ok": true} | {"ok": false, "error": "...", "cancelled": false}
 """
 import hmac
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -58,6 +60,9 @@ def make_server(agent, host, port, token):
                     with agent.lock:
                         job = agent.s1_next(q.get("worker", ["S1"])[0], q.get("problem", [""])[0])
                     return self._send(200, job) if job else self._send(204)
+                if u.path == "/helper":
+                    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "s1", "s1_print_helper.py"), "rb") as f:
+                        return self._send(200, f.read(), "text/x-python")
                 if u.path.startswith("/file/"):
                     with agent.lock:
                         data = agent.s1_file(u.path[len("/file/"):])
