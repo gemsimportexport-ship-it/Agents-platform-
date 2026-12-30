@@ -35,6 +35,29 @@ P = {
 TICK = 1.0
 
 
+def acquire_single_instance(path):
+    """Hold an exclusive lock on a file for the life of the process. Returns the open file,
+    or None when another copy of the agent already holds it."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    f.seek(0)
+    f.truncate()
+    f.write(str(os.getpid()))
+    f.flush()
+    return f
+
+
 def load_json(path, default):
     try:
         with open(path, encoding="utf-8") as f:
@@ -86,6 +109,8 @@ class Agent:
             "votes": st.get("votes", os.path.getsize(self.p["votes"]) if os.path.exists(self.p["votes"]) else 0),
             "res": st.get("res", os.path.getsize(self.p["res"]) if os.path.exists(self.p["res"]) else 0),
         }
+        # Every WhatsApp message id ever put in a job. A message is never handled twice.
+        self.seen = {m.get("msg_id") for j in self.jobs for m in j["messages"] if m.get("msg_id")}
         self.pending_cmds = {}  # cmd id -> (job_id, poll index) or ("notice", job_id)
         for j in self.jobs:
             for i, p in enumerate(j["polls"]):
@@ -119,6 +144,11 @@ class Agent:
     def take_inbox(self):
         recs, self.state["inbox"] = read_new_lines(self.p["inbox"], self.state["inbox"])
         for rec in recs:
+            if rec.get("msg_id") and rec["msg_id"] in self.seen:
+                self.audit("duplicate_ignored", msg_id=rec["msg_id"])
+                continue
+            if rec.get("msg_id"):
+                self.seen.add(rec["msg_id"])
             if rec.get("kind") == "error":
                 self.audit("download_failed", msg_id=rec.get("msg_id"), sender=rec.get("sender"), error=rec.get("error"))
                 continue
@@ -279,6 +309,11 @@ def main():
         return
     if "--status" in sys.argv:
         print_status()
+        return
+    lock = acquire_single_instance(os.path.join(HERE, "data", "agent.lock"))
+    if lock is None:
+        print("The wa-print agent is already running in another window. Close that one first, "
+              "or run:  Get-Process python | Stop-Process", flush=True)
         return
     a = Agent()
     if not a.cfg.get("group_jid"):

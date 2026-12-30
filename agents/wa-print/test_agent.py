@@ -184,6 +184,28 @@ def test_real_processing_and_corrupt_file():
         shutil.rmtree(d)
 
 
+def test_duplicate_message_and_second_instance():
+    from agent import acquire_single_instance
+    d, p, clock, a = setup()
+    try:
+        rec = {"msg_id": "dup1", "sender": "s@lid", "kind": "pdf", "file": "a.pdf"}
+        append(p["inbox"], rec, rec)
+        a.tick()
+        assert len(a.jobs) == 1 and len(a.jobs[0]["messages"]) == 1
+        # a restarted agent also remembers it
+        append(p["inbox"], rec)
+        b = Agent(p, clock); b.process = fake_process; b.tick()
+        assert len(b.jobs) == 1 and len(b.jobs[0]["messages"]) == 1
+        lock_path = os.path.join(d, "x.lock")
+        first = acquire_single_instance(lock_path)
+        assert first is not None
+        second = acquire_single_instance(lock_path)
+        assert second is None, "second copy must be refused"
+        first.close()
+    finally:
+        shutil.rmtree(d)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
