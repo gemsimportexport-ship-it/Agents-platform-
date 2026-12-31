@@ -536,6 +536,26 @@ def tk_window_checks():
     os._exit(0)
 
 
+def test_popup_failure_falls_back_to_plain_box():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("s1h2", os.path.join(HERE, "s1", "s1_print_helper.py"))
+    h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+    logged, boxes = [], []
+    h.log = lambda m: logged.append(m)
+
+    def broken(*a, **k):
+        raise RuntimeError("tk is broken")
+    h.confirm_popup, h.problem_popup = broken, broken
+    job = {"job_id": "P1-001", "paper": "A5", "pages": 2, "what": "model list (127 items)"}
+    h.simple_box = lambda text, title, buttons: (boxes.append((text, buttons)), "YES" if buttons == "yesno" else "RETRY")[1]
+    assert h.ask_confirm(job, "Canon") == "CONFIRM"
+    assert h.ask_retry(job, "Canon", "Printer is out of paper") == "RETRY"
+    assert "A5" in boxes[0][0] and "2 sheet" in boxes[0][0] and boxes[0][1] == "yesno"
+    assert any("tk is broken" in m for m in logged), "the real error must be written to the log"
+    h.simple_box = lambda text, title, buttons: "NO"
+    assert h.ask_confirm(job, "Canon") == "CANCEL"      # saying No never prints
+
+
 def test_duplicate_message_and_second_instance():
     from agent import acquire_single_instance
     d, p, clock, a = setup()

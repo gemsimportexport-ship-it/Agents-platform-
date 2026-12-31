@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -549,6 +550,35 @@ def problem_popup(job, printer, problem, auto=None):
     return dialog(problem_spec(job, printer, problem), auto)
 
 
+def simple_box(text, title, buttons):
+    """Plain Windows message box, always on top. Used only if the modern popup cannot open.
+    buttons: 'yesno' -> returns 'YES'/'NO'; 'retrycancel' -> returns 'RETRY'/'CANCEL'."""
+    import ctypes
+    flags = (0x4 if buttons == "yesno" else 0x5) | 0x30 | 0x1000 | 0x40000   # buttons | warning icon | system modal | topmost
+    res = ctypes.windll.user32.MessageBoxW(0, text, title, flags)
+    return {6: "YES", 7: "NO", 4: "RETRY", 2: "CANCEL"}.get(res, "CANCEL")
+
+
+def ask_confirm(job, printer):
+    """Show the Print Job popup. If it cannot open, log why and use the plain box instead."""
+    try:
+        return confirm_popup(job, printer)
+    except Exception:
+        log("modern popup failed, using plain box:\n" + traceback.format_exc())
+        text = ("Please load %s paper\n%s sheet(s) needed  (%s)\n\nPrinter: %s\nJob: %s\n\nPrint now?"
+                % (job["paper"], job.get("pages", "?"), job.get("what", ""), printer, job["job_id"]))
+        return "CONFIRM" if simple_box(text, "Print Job Ready - " + job["job_id"], "yesno") == "YES" else "CANCEL"
+
+
+def ask_retry(job, printer, problem):
+    try:
+        return problem_popup(job, printer, problem)
+    except Exception:
+        log("problem popup failed, using plain box:\n" + traceback.format_exc())
+        text = "%s\n\nPrinter: %s\nJob: %s\n\nFix the problem, then press Retry." % (problem, printer, job["job_id"])
+        return simple_box(text, "Printer Problem", "retrycancel")
+
+
 # ---------------------------------------------------------------- one job
 def run_job(job):
     """Show the popup, print after CONFIRM, report back. Never raises."""
@@ -557,7 +587,7 @@ def run_job(job):
         printer = printer_name()
     except Exception as e:
         printer = "(unknown: %s)" % e
-    if confirm_popup(job, printer) != "CONFIRM":
+    if ask_confirm(job, printer) != "CONFIRM":
         log("%s cancelled on S1" % jid)
         report_result(jid, ok=False, cancelled=True)
         return
@@ -578,13 +608,13 @@ def run_job(job):
             if not problem:
                 break
             log("%s problem: %s" % (jid, problem))
-            if problem_popup(job, printer, problem) != "RETRY":
+            if ask_retry(job, printer, problem) != "RETRY":
                 report_result(jid, ok=False, error=problem)
                 return
         log("%s printed" % jid)
         report_result(jid, ok=True)
     except Exception as e:
-        log("%s FAILED: %r" % (jid, e))
+        log("%s FAILED: %r\n%s" % (jid, e, traceback.format_exc()))
         try:
             report_result(jid, ok=False, error="S1 error: %s" % e)
         except Exception:
@@ -594,7 +624,7 @@ def run_job(job):
 def main():
     global CFG
     CFG = load_cfg()
-    log("S1 print helper started, server %s" % CFG["url"])
+    log("S1 print helper started (popup v3), server %s" % CFG["url"])
     last_err = ""
     while True:
         try:
@@ -612,6 +642,8 @@ def main():
             if str(e) != last_err:
                 log("cannot reach server: %s" % e)
                 last_err = str(e)
+        except Exception:
+            log("unexpected error (helper keeps running):\n" + traceback.format_exc())
         time.sleep(POLL_SECS)
 
 
