@@ -279,7 +279,7 @@ class TkPainter:
         x1, y1, x2, y2, r = x1 * s, y1 * s, x2 * s, y2 * s, r * s
         pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
         return self.c.create_polygon(pts, smooth=True, fill=fill, outline=outline, width=width * s if outline else 0,
-                                     tags=(tag,) if tag else ())
+                                     tags=(tag, tag + "bg") if tag else ())
 
     def oval(self, x1, y1, x2, y2, fill="", outline="", width=1, tag=None):
         s = self.s
@@ -355,6 +355,12 @@ class PilPainter:
         self.d.text((x * self.s, y * self.s), text, fill=color, font=self._font(size, weight), anchor=a)
 
 
+def button_fill(spec, kind, hovered):
+    if kind == "primary":
+        return spec.get("primary_hover", GREEN_HOVER) if hovered else spec.get("primary", GREEN)
+    return "#F1F5F9" if hovered else "#FFFFFF"
+
+
 def draw_dialog(p, spec, hover=None):
     """Lay out the whole popup. Coordinates are logical (640 x 640); the painter scales them."""
     top, bottom = spec["accent"]
@@ -398,10 +404,10 @@ def draw_dialog(p, spec, hover=None):
         tag = "btn%d" % i
         h = hover == i
         if kind == "primary":
-            p.rrect(x1, 548, x2, 612, 16, fill=spec.get("primary_hover", GREEN_HOVER) if h else spec.get("primary", GREEN), tag=tag)
+            p.rrect(x1, 548, x2, 612, 16, fill=button_fill(spec, kind, h), tag=tag)
             p.text((x1 + x2) / 2, 580, label, 20, "#FFFFFF", "bold", "center", tag=tag)
         else:
-            p.rrect(x1, 548, x2, 612, 16, fill="#F1F5F9" if h else "#FFFFFF", outline="#CBD5E1", width=2, tag=tag)
+            p.rrect(x1, 548, x2, 612, 16, fill=button_fill(spec, kind, h), outline="#CBD5E1", width=2, tag=tag)
             p.text((x1 + x2) / 2, 580, label, 20, "#475569", "semibold", "center", tag=tag)
 
 
@@ -454,8 +460,9 @@ def render_preview(spec, path, hover=None):
     p.im.save(path)
 
 
-def dialog(spec, auto=None):
-    """Show the popup above everything. Returns the button value. auto=(ms, value) is for tests."""
+def dialog(spec, auto=None, probe=None):
+    """Show the popup above everything. Returns the button value.
+    auto=(ms, value) and probe=fn(root, canvas, hover, click) are only for tests."""
     import tkinter as tk
     import tkinter.font as tkfont
     try:
@@ -477,20 +484,22 @@ def dialog(spec, auto=None):
     painter = TkPainter(canvas, scale, family, semibold)
     state = {"hover": None, "value": None, "t0": time.time(), "timer": None}
 
-    def redraw():
-        canvas.delete("all")
-        draw_dialog(painter, spec, state["hover"])
+    def bind_buttons():
         for i, (_, value, _k) in enumerate(spec["buttons"]):
             tag = "btn%d" % i
             canvas.tag_bind(tag, "<Enter>", lambda e, i=i: hover(i))
-            canvas.tag_bind(tag, "<Leave>", lambda e: hover(None))
+            canvas.tag_bind(tag, "<Leave>", lambda e, i=i: hover(None))
             canvas.tag_bind(tag, "<Button-1>", lambda e, v=value: close(v))
 
     def hover(i):
-        if state["hover"] != i:
-            state["hover"] = i
-            canvas.configure(cursor="hand2" if i is not None else "")
-            redraw()
+        """Recolour the button under the pointer. Nothing is deleted or redrawn, so the button
+        stays under the pointer and the click reaches it."""
+        if state["hover"] == i:
+            return
+        state["hover"] = i
+        canvas.configure(cursor="hand2" if i is not None else "")
+        for j, (_, _v, kind) in enumerate(spec["buttons"]):
+            canvas.itemconfigure("btn%dbg" % j, fill=button_fill(spec, kind, j == i))
 
     def tick():
         if spec.get("waiting") is not None:
@@ -516,7 +525,8 @@ def dialog(spec, auto=None):
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", lambda: None)    # cannot be closed by accident
-    redraw()
+    draw_dialog(painter, spec, None)
+    bind_buttons()
     try:
         import winsound
         winsound.MessageBeep()
@@ -525,12 +535,14 @@ def dialog(spec, auto=None):
     tick()
     if auto:
         root.after(auto[0], lambda: close(auto[1]))
+    if probe:
+        root.after(200, lambda: probe(root, canvas, hover, lambda i: close(spec["buttons"][i][1])))
     root.mainloop()
     return state["value"]
 
 
-def confirm_popup(job, printer, auto=None):
-    return dialog(confirm_spec(job, printer), auto)
+def confirm_popup(job, printer, auto=None, probe=None):
+    return dialog(confirm_spec(job, printer), auto, probe)
 
 
 def problem_popup(job, printer, problem, auto=None):

@@ -494,15 +494,46 @@ def test_popup_content_and_window():
     assert {b["caption"] for b in one["blocks"]} == {"paper size", "sheet needed"} and one["pill"][0].startswith("TEST MODE")
     pr = h.problem_spec(job, "Canon", "Printer is OFFLINE (switched off or cable unplugged)")
     assert [b[1] for b in pr["buttons"]] == ["RETRY", "CANCEL"]
+    import subprocess
+    try:
+        import tkinter  # noqa: F401
+    except Exception:
+        print("SKIP popup window (no tkinter)")
+        return
+    r = subprocess.run([sys.executable, os.path.abspath(__file__), "--tk"], capture_output=True, text=True, timeout=90)
+    if "NO_DISPLAY" in r.stdout:
+        print("SKIP popup window (no screen)")
+        return
+    assert "TK_OK" in r.stdout, r.stdout + r.stderr
+
+
+def tk_window_checks():
+    """Runs in its own process (several Tk windows in one process crash Tk on macOS)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("s1h", os.path.join(HERE, "s1", "s1_print_helper.py"))
+    h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+    job = {"job_id": "P1-001", "paper": "A4", "pages": 3, "what": "3 images", "dry_run": False}
     try:
         import tkinter
         tkinter.Tk().destroy()
     except Exception:
-        print("SKIP popup window (no screen for tkinter)")
-        return
-    assert h.confirm_popup(job, "Canon", auto=(300, "CONFIRM")) == "CONFIRM"
-    assert h.confirm_popup(job, "Canon", auto=(300, "CANCEL")) == "CANCEL"
-    assert h.problem_popup(job, "Canon", "Printer is out of paper", auto=(300, "RETRY")) == "RETRY"
+        print("NO_DISPLAY"); return
+    seen = {}
+
+    def probe(root, canvas, hover, click):
+        before = list(canvas.find_all())
+        for _ in range(5):
+            hover(0); hover(None); hover(1)
+        seen["same_items"] = list(canvas.find_all()) == before      # hovering must never rebuild the window
+        seen["fill_changed"] = canvas.itemcget("btn1bg", "fill") == "#F1F5F9"
+        hover(0)
+        seen["primary_darker"] = canvas.itemcget("btn0bg", "fill") == h.GREEN_HOVER
+        click(0)
+    got = h.confirm_popup(job, "Canon", auto=(4000, "NO_CLICK"), probe=probe)
+    assert seen.get("same_items") and seen.get("fill_changed") and seen.get("primary_darker"), seen
+    assert got == "CONFIRM", got
+    print("TK_OK", flush=True)
+    os._exit(0)
 
 
 def test_duplicate_message_and_second_instance():
@@ -527,7 +558,9 @@ def test_duplicate_message_and_second_instance():
         shutil.rmtree(d)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "--tk" in sys.argv:
+    tk_window_checks()
+elif __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()
