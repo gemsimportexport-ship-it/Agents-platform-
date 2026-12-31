@@ -400,6 +400,34 @@ def test_learning_orders_polls_but_never_decides():
         shutil.rmtree(d)
 
 
+def test_wide_photo_makes_portrait_page():
+    try:
+        import processing
+        import fitz
+        import numpy as np
+        import cv2
+    except ImportError:
+        print("SKIP wide photo (pymupdf/opencv not installed)")
+        return
+    d = tempfile.mkdtemp()
+    try:
+        img = np.full((700, 1000, 3), 70, np.uint8)             # a WIDE photo
+        cv2.rectangle(img, (60, 50), (940, 650), (240, 240, 235), -1)
+        for i in range(8):
+            cv2.putText(img, f"LINE {i} MODEL AB{i}", (100, 120 + i * 60), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (30, 30, 30), 2)
+        src = os.path.join(d, "wide.jpg")
+        cv2.imwrite(src, img)
+        for paper in ("A4", "A5"):
+            out = os.path.join(d, paper + ".pdf")
+            r = processing.build_print_pdf([("image", src)], paper, out)
+            page = fitz.open(out)[0]
+            assert r["pages"] == 1 and page.rect.height > page.rect.width, "page must be portrait"
+            w, h = processing.PAPER_PT[paper]
+            assert abs(page.rect.width - w) < 1 and abs(page.rect.height - h) < 1
+    finally:
+        shutil.rmtree(d)
+
+
 def test_duplicate_message_and_second_instance():
     from agent import acquire_single_instance
     d, p, clock, a = setup()

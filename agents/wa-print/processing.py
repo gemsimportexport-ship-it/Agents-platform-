@@ -318,8 +318,8 @@ def _png(gray):
 def add_image_page(doc, gray, paper):
     pw, ph = PAPER_PT[paper]
     h, w = gray.shape[:2]
-    if w > h:  # landscape picture -> landscape page, uses the paper better
-        pw, ph = ph, pw
+    # Always a portrait page with the picture upright, whatever shape the photo has. A wide
+    # photo is fitted to the page width (never turned sideways), so the sheet comes out portrait.
     page = doc.new_page(width=pw, height=ph)
     box = fitz.Rect(MARGIN_PT, MARGIN_PT, pw - MARGIN_PT, ph - MARGIN_PT)
     s = min(box.width / w, box.height / h)
