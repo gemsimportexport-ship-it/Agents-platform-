@@ -236,6 +236,8 @@ def popup(title_lines, big_line, info_lines, buttons, banner="", color="#14532d"
     w, h = 760, 560
     root.geometry("%dx%d+%d+%d" % (w, h, (root.winfo_screenwidth() - w) // 2, (root.winfo_screenheight() - h) // 3))
 
+    timer = {"id": None}
+
     def front():
         try:
             root.attributes("-topmost", True)
@@ -243,7 +245,16 @@ def popup(title_lines, big_line, info_lines, buttons, banner="", color="#14532d"
             root.focus_force()
         except Exception:
             pass
-        root.after(500, front)
+        timer["id"] = root.after(500, front)
+
+    def close(label):
+        result["v"] = label
+        if timer["id"] is not None:
+            try:
+                root.after_cancel(timer["id"])   # stop the keep-on-top timer before the window goes
+            except Exception:
+                pass
+        root.destroy()
 
     tk.Label(root, text=title_lines, font=("Segoe UI", 26, "bold"), bg="white", fg="#111").pack(pady=(24, 4))
     if banner:
@@ -255,7 +266,7 @@ def popup(title_lines, big_line, info_lines, buttons, banner="", color="#14532d"
     row.pack(side="bottom", pady=26)
     for label, bg in buttons:
         def make(lbl):
-            return lambda: (result.__setitem__("v", lbl), root.destroy())
+            return lambda: close(lbl)
         tk.Button(row, text=label, font=("Segoe UI", 20, "bold"), bg=bg, fg="white", activebackground=bg,
                   width=11, height=1, command=make(label)).pack(side="left", padx=18)
     try:

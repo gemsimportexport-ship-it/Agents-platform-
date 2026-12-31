@@ -24,6 +24,7 @@ import jobs as J  # noqa: E402
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 P = {
     "cfg": os.path.join(HERE, "config.json"),
+    "cfg_local": os.path.join(HERE, "data", "config.local.json"),   # this PC's own overrides (not in git)
     "inbox": os.path.join(HERE, "data", "inbox.jsonl"),
     "jobs": os.path.join(HERE, "data", "jobs.json"),
     "state": os.path.join(HERE, "data", "state.json"),
@@ -58,6 +59,13 @@ def acquire_single_instance(path):
     f.write(str(os.getpid()))
     f.flush()
     return f
+
+
+def load_cfg(paths):
+    """config.json, with any keys in data/config.local.json laid over it (e.g. {"dry_run": false})."""
+    cfg = dict(load_json(paths["cfg"], {}))
+    cfg.update(load_json(paths.get("cfg_local", ""), {}) if paths.get("cfg_local") else {})
+    return cfg
 
 
 def load_json(path, default):
@@ -107,7 +115,7 @@ class Agent:
         self.printer_problem = ""
         self.p = dict(P, **(paths or {}))
         self.now = clock
-        self.cfg = load_json(self.p["cfg"], {})
+        self.cfg = load_cfg(self.p)
         self.jobs = load_json(self.p["jobs"], [])
         st = load_json(self.p["state"], {})
         # First start: skip history that existed before the agent ran.
@@ -362,7 +370,7 @@ class Agent:
             self._tick()
 
     def _tick(self):
-        self.cfg = load_json(self.p["cfg"], self.cfg)
+        self.cfg = load_cfg(self.p) or self.cfg
         self.take_inbox()
         self.close_windows()
         self.take_results()

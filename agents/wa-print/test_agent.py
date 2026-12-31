@@ -37,7 +37,7 @@ def lines(path):
 def setup():
     d = tempfile.mkdtemp()
     p = {k: os.path.join(d, k + ".jsonl") for k in ("inbox", "audit", "votes", "cmd", "res")}
-    p.update(cfg=os.path.join(d, "cfg.json"), jobs=os.path.join(d, "jobs.json"), state=os.path.join(d, "state.json"))
+    p.update(cfg=os.path.join(d, "cfg.json"), cfg_local=os.path.join(d, "cfg_local.json"), jobs=os.path.join(d, "jobs.json"), state=os.path.join(d, "state.json"))
     json.dump(CFG, open(p["cfg"], "w"))
     clock = Clock()
     a = Agent(p, clock)
@@ -315,6 +315,17 @@ def test_s1_flow_over_http():
         assert h.fit_box(1000, 2000, 500, 500) == (125, 0, 250, 500)
         assert h.turn_for_paper(2000, 1000, 500, 800) is True and h.turn_for_paper(1000, 2000, 500, 800) is False
         srv.shutdown()
+    finally:
+        shutil.rmtree(d)
+
+
+def test_local_config_overrides():
+    d, p, clock, a = setup()
+    try:
+        assert a.cfg["dry_run"] is True
+        json.dump({"dry_run": False}, open(p["cfg_local"], "w"))
+        a.tick()
+        assert a.cfg["dry_run"] is False and a.cfg["group_window_sec"] == 12   # only the named key changes
     finally:
         shutil.rmtree(d)
 
