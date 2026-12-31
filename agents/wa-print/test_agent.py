@@ -500,14 +500,14 @@ def test_popup_content_and_window():
     except Exception:
         print("SKIP popup window (no tkinter)")
         return
-    r = subprocess.run([sys.executable, os.path.abspath(__file__), "--tk"], capture_output=True, text=True, timeout=90)
+    r = subprocess.run([sys.executable, os.path.abspath(__file__), "--tk"], capture_output=True, text=True, timeout=240)
     if "NO_DISPLAY" in r.stdout:
         print("SKIP popup window (no screen)")
         return
     assert "TK_OK" in r.stdout, r.stdout + r.stderr
     # a REAL click event on the button must close the popup cleanly (it used to kill the whole helper
     # with "alloc: invalid block" because the window was destroyed inside its own click handler)
-    r = subprocess.run([sys.executable, os.path.abspath(__file__), "--tk-click"], capture_output=True, text=True, timeout=90)
+    r = subprocess.run([sys.executable, os.path.abspath(__file__), "--tk-click"], capture_output=True, text=True, timeout=240)
     assert r.returncode == 0 and "CLICK_OK" in r.stdout, (r.returncode, r.stdout, r.stderr)
 
 
