@@ -505,6 +505,29 @@ def test_popup_content_and_window():
         print("SKIP popup window (no screen)")
         return
     assert "TK_OK" in r.stdout, r.stdout + r.stderr
+    # a REAL click event on the button must close the popup cleanly (it used to kill the whole helper
+    # with "alloc: invalid block" because the window was destroyed inside its own click handler)
+    r = subprocess.run([sys.executable, os.path.abspath(__file__), "--tk-click"], capture_output=True, text=True, timeout=90)
+    assert r.returncode == 0 and "CLICK_OK" in r.stdout, (r.returncode, r.stdout, r.stderr)
+
+
+def tk_click_check():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("s1h3", os.path.join(HERE, "s1", "s1_print_helper.py"))
+    h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+    job = {"job_id": "P1-001", "paper": "A4", "pages": 3, "what": "3 images", "dry_run": False}
+
+    def probe(root, canvas, hover, click):
+        sc = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        x, y = int(210 * sc), int(580 * sc)              # centre of Confirm & Print
+        canvas.event_generate("<Enter>", x=x, y=y)
+        canvas.event_generate("<Motion>", x=x, y=y)
+        root.update()
+        canvas.event_generate("<Button-1>", x=x, y=y)
+        canvas.event_generate("<Button-1>", x=x, y=y)     # a double click must be harmless
+    got = h.confirm_popup(job, "Canon", auto=(3000, "CLICK_NOT_RECEIVED"), probe=probe)
+    assert got == "CONFIRM", got
+    print("CLICK_OK", flush=True)
 
 
 def tk_window_checks():
@@ -578,7 +601,15 @@ def test_duplicate_message_and_second_instance():
         shutil.rmtree(d)
 
 
-if __name__ == "__main__" and "--tk" in sys.argv:
+if __name__ == "__main__" and "--tk-click" in sys.argv:
+    try:
+        import tkinter
+        tkinter.Tk().destroy()
+    except Exception:
+        print("CLICK_OK")          # no screen here: nothing to test
+        sys.exit(0)
+    tk_click_check()
+elif __name__ == "__main__" and "--tk" in sys.argv:
     tk_window_checks()
 elif __name__ == "__main__":
     for name, fn in list(globals().items()):

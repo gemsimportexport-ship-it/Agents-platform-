@@ -490,7 +490,9 @@ def dialog(spec, auto=None, probe=None):
             tag = "btn%d" % i
             canvas.tag_bind(tag, "<Enter>", lambda e, i=i: hover(i))
             canvas.tag_bind(tag, "<Leave>", lambda e, i=i: hover(None))
-            canvas.tag_bind(tag, "<Button-1>", lambda e, v=value: close(v))
+            # Never destroy the window inside its own click handler: Tk is still using it and its memory
+            # gets corrupted ("alloc: invalid block", the helper dies). Close a moment later instead.
+            canvas.tag_bind(tag, "<Button-1>", lambda e, v=value: root.after(40, lambda: close(v)))
 
     def hover(i):
         """Recolour the button under the pointer. Nothing is deleted or redrawn, so the button
@@ -517,6 +519,9 @@ def dialog(spec, auto=None, probe=None):
         state["timer"] = root.after(500, tick)
 
     def close(value):
+        if state.get("done"):          # a double click must not close twice
+            return
+        state["done"] = True
         state["value"] = value
         if state["timer"] is not None:
             try:
