@@ -265,6 +265,24 @@ def test_layouts():
         shutil.rmtree(d)
 
 
+def test_short_lists_keep_the_standard_size():
+    try:
+        import layouts as L
+    except ImportError:
+        return
+    for paper in ("A4", "A5"):
+        for mode in ("order", "normal"):
+            std = L.STANDARD_FONT[(paper, mode)]
+            for n in (1, 3, 8, 14):                    # short lists: never zoomed above the standard size
+                pl = L.plan([f"SAM A{i}" for i in range(n)], paper, mode)
+                assert pl["size"] == std and pl["pages"] == 1 and pl["cols"] == 1, (paper, mode, n, pl)
+            # a long list shrinks only as far as needed, never below the minimum
+            pl = L.plan([f"MODEL {i}X" for i in range(127)], paper, mode)
+            assert L.MIN_FONT <= pl["size"] < std
+    # one column never stretches across the whole page
+    assert L.MAX_COL_W < L.PAPER_PT["A4"][0] - 2 * L.MARGIN
+
+
 def test_text_job_gets_layout():
     d, p, clock, a = setup()
     seen = {}

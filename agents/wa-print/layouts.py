@@ -14,9 +14,12 @@ import fitz  # PyMuPDF
 PAPER_PT = {"A4": (595.28, 841.89), "A5": (419.53, 595.28)}
 MARGIN = 20.0
 MIN_FONT = 8.0
-MAX_FONT = 30.0
-COMFORT_FONT = 24.0   # above this size a bigger font adds nothing: prefer fewer columns instead
 MAX_COLS = 6
+# The designated font size for each paper and list type. A short list prints at this size and the
+# rest of the page stays blank (no zooming up to fill the page). Only a list too long for one page
+# gets a smaller font, never below MIN_FONT.
+STANDARD_FONT = {("A4", "order"): 14.0, ("A5", "order"): 12.0, ("A4", "normal"): 18.0, ("A5", "normal"): 15.0}
+MAX_COL_W = 300.0     # one column never stretches wider than this, so the QTY. cell stays next to the name
 FONT = "hebo"  # Helvetica Bold: clear to read on a thermal-free office printer
 CELL_PAD = 4.0
 
@@ -45,7 +48,7 @@ def plan(items, paper, mode):
     pw, ph = PAPER_PT[paper]
     uw, uh = pw - 2 * MARGIN, ph - 2 * MARGIN
     best = None
-    size = MAX_FONT
+    size = STANDARD_FONT.get((paper, mode), 14.0)
     while size >= MIN_FONT - 1e-9:
         rh = row_height(size, mode)
         rows = int(uh // rh) - (1 if mode == "order" else 0)   # the order list has a header row
@@ -56,7 +59,7 @@ def plan(items, paper, mode):
             cols = max(1, min(cols, -(-len(items) // rows)))
             per_page = rows * cols
             pages = -(-len(items) // per_page)
-            cand = (pages, -min(size, COMFORT_FONT), cols, -size)
+            cand = (pages, -size, cols)
             if best is None or cand < best[0]:
                 best = (cand, cols, size, rows, pages)
         size -= 0.5
@@ -77,7 +80,7 @@ def build_layout_pdf(items, paper, mode, out_path):
     pw, ph = PAPER_PT[paper]
     cols, size, rows = pl["cols"], pl["size"], pl["rows"]
     uw = pw - 2 * MARGIN
-    cw = uw / cols
+    cw = min(uw / cols, MAX_COL_W)
     rh = row_height(size, mode)
     per_page = rows * cols
     doc = fitz.open()
