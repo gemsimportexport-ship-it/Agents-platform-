@@ -147,7 +147,7 @@ def find_by_lines(bgr, min_score=0.35):
     H, W = small.shape[:2]
     gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
     sv, sh = _edge_scores(gray, True), _edge_scores(gray, False)
-    m = 0.02
+    m = 0.008   # a notebook can start right at the photo's top edge
     x0, fl = _peak(sv, m * W, 0.45 * W, H)
     x1, fr = _peak(sv, 0.55 * W, (1 - m) * W, H)
     y0, ft = _peak(sh, m * H, 0.40 * H, W)
@@ -156,8 +156,12 @@ def find_by_lines(bgr, min_score=0.35):
         return None
     if (x1 - x0) < 0.40 * W or (y1 - y0) < 0.35 * H or (x1 - x0) * (y1 - y0) > 0.92 * W * H:
         return None
-    pad = 0.025 * W   # the located edge can be a few pixels inside the paper; never cut writing
-    x0, x1, y0 = max(0, x0 - pad), min(W - 1, x1 + pad), max(0, y0 - pad)
+    def pad(conf):
+        """Room to add outside an edge. A sharp edge (notebook on a desk) needs almost none; an edge
+        a hand partly covers is found a bit inside the paper, so it gets more, never cutting writing."""
+        return W * (0.008 + 0.03 * min(1.0, max(0.0, (0.8 - conf) / 0.4)))
+    x0, x1 = max(0, x0 - pad(fl)), min(W - 1, x1 + pad(fr))
+    y0, y1 = max(0, y0 - pad(ft)), min(H - 1, y1 + pad(fb))
     q = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype="float32")
     return q / scale
 
