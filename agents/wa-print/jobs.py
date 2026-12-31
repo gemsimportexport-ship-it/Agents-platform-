@@ -46,26 +46,45 @@ def split_items(text):
     return out
 
 
+# Words that show a line is a sentence, not a product name.
+_STOP = {"please", "pls", "plz", "the", "and", "at", "to", "is", "are", "for", "send", "call", "me", "you", "ok", "okay",
+         "thanks", "thank", "tomorrow", "today", "tonight", "when", "what", "how", "why", "will", "can", "could",
+         "hello", "hi", "hey", "bhai", "kal", "aaj", "karo", "kar", "do", "hai", "hain", "nahi", "ko", "ka", "ki",
+         "from", "with", "this", "that", "have", "has", "need", "want", "give", "meeting", "meet", "time"}
+_TOKEN = re.compile(r"[A-Za-z0-9]+")
+
+
+def _tokens(item):
+    return _TOKEN.findall(item)
+
+
+def _is_heading(item):
+    """A one-word section title such as APPLE or SAMSUNG."""
+    t = _tokens(item)
+    return len(t) == 1 and t[0].isalpha() and 3 <= len(t[0]) <= 15
+
+
 def _looks_like_model(item):
-    """'AB123', 'Redmi 13C', 'Mi 15', 'A70 pro' count as models. Plain sentences do not."""
-    t = item.split()
-    if not t or len(t) > 3:
+    """'AB123', 'Redmi 13C', 'Mi 15', 'Iphone 13 Pro', '13 pro max', '15 plus - 5' count as models.
+    A model line is short, has a number in it, and does not read like a sentence."""
+    t = _tokens(item)
+    if not t or len(t) > 7 or len(item) > 60:
         return False
-    if any(_MODEL_RE.match(w) for w in t):
-        return True
-    if len(t) == 2 and t[0].isalpha() and t[1].isdigit() and len(t[1]) <= 4:   # 'Mi 15'
-        return True
-    mixed = lambda w: any(c.isalpha() for c in w) and any(c.isdigit() for c in w)
-    return len(t) == 2 and (mixed(t[0]) or mixed(t[1])) and t[0].isalnum() and t[1].isalnum()  # 'IQOO Z9'
+    if any(w.lower() in _STOP for w in t):
+        return False
+    return any(any(c.isdigit() for c in w) for w in t)
 
 
 def classify_text(text):
-    """Return ('models', [items]) when the message is mostly model numbers, else ('notes', [])."""
+    """Return ('models', [items]) when the message is mostly model names, else ('notes', [])."""
     items = split_items(text)
     if not items:
         return "notes", []
-    models = [i for i in items if _looks_like_model(i)]
-    if len(models) >= 1 and len(models) >= 0.6 * len(items):
+    body = [i for i in items if not _is_heading(i)]
+    models = [i for i in body if _looks_like_model(i)]
+    if not models:
+        return "notes", []
+    if len(models) >= 0.6 * len(body) and (len(body) >= 2 or len(models) == 1 and len(items) == 1 and _MODEL_RE.match(models[0].split()[0])):
         return "models", items
     return "notes", []
 

@@ -80,6 +80,24 @@ def test_text_classifier():
     assert J.classify_text("")[0] == "notes"
 
 
+def test_text_classifier_real_lists():
+    models = [
+        "Iphone 7\nIphone 13 Pro\nIphone 15 Pro Max\nSamsung A06 4G\nSamsung s25 Ultra",
+        "APPLE\nIphone 7\nIphone 11\nSAMSUNG\nSamsung A16\nSamsung S24 plus",
+        "13 pro max\n15 plus\n16 pro\n14\n12 pro",
+        "Mi 15 - 150\n8A - 40\nRmx 6 - 160\n10R 40",
+        "Redmi 13C, Realme C55, Vivo Y17s, A70 pro",
+        "SM-G991B",
+    ]
+    for t in models:
+        assert J.classify_text(t)[0] == "models", t
+    chats = ["please send the boxes tomorrow", "meet at 5pm today", "ok", "Bhai kal 3 baje aana hai",
+             "Hello\nHow are you\nCall me at 6", "payment 5000 received", "Iphone 13"]
+    for t in chats:
+        assert J.classify_text(t)[0] == "notes", t
+    assert J.classify_text("APPLE\nIphone 7\nSAMSUNG\nSamsung A16")[1][0] == "APPLE"   # headings are kept as rows
+
+
 def test_grouping_first_vote_and_ready():
     d, p, clock, a = setup()
     try:
