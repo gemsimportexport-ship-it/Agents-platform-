@@ -4,6 +4,7 @@
   "dry_run": true,
   "group_window_sec": 12,
   "poll_timeout_min": 30,
+  "text_ask_paper": true,
   "text_default_paper": "A4",
   "post_notices_to_group": true,
   "s1_port": 4388,

@@ -11,7 +11,7 @@ sys.path.insert(0, HERE)
 import jobs as J  # noqa: E402
 from agent import Agent  # noqa: E402
 
-CFG = {"group_jid": "g@g.us", "group_window_sec": 12, "poll_timeout_min": 30, "dry_run": True,
+CFG = {"text_ask_paper": True, "group_jid": "g@g.us", "group_window_sec": 12, "poll_timeout_min": 30, "dry_run": True,
        "text_default_paper": "A4", "post_notices_to_group": True,
        "paper_sizes": ["A4", "A5"], "print_types": ["Order List", "Normal Print"]}
 
@@ -139,16 +139,21 @@ def test_grouping_first_vote_and_ready():
         # pdf job: a removed vote (empty) is ignored, then A5 counts
         append(p["votes"], {"poll_id": pids[1], "voter": "x@lid", "selected": []},
                {"poll_id": pids[1], "voter": "x@lid", "selected": ["A5"]})
-        # text job: Order List; paper comes from text_default_paper
+        # text job: first the print type, then a second poll for the paper size
         append(p["votes"], {"poll_id": pids[2], "voter": "x@lid", "selected": ["Order List"]})
         append(p["votes"], {"poll_id": "SOMEONE-ELSES-POLL", "voter": "x@lid", "selected": ["A4"]})
         a.tick()
         assert a.jobs[0]["options"] == {"paper": "A4"} and a.jobs[0]["status"] == J.AWAITING_CONFIRM
         assert a.jobs[1]["options"] == {"paper": "A5"} and a.jobs[1]["status"] == J.AWAITING_CONFIRM
-        assert a.jobs[2]["options"] == {"print_type": "Order List", "paper": "A4"}
+        assert a.jobs[2]["options"] == {"print_type": "Order List"} and a.jobs[2]["status"] == J.AWAITING_POLL
+        assert [x["field"] for x in a.jobs[2]["polls"]] == ["print_type", "paper"]
+        paper_poll = list(answer_polls(p, a).values())[0]
+        append(p["votes"], {"poll_id": paper_poll, "voter": "x@lid", "selected": ["A5"]})
+        a.tick()
+        assert a.jobs[2]["options"] == {"print_type": "Order List", "paper": "A5"}
         assert a.jobs[2]["status"] == J.AWAITING_CONFIRM
         ev = [l["event"] for l in lines(p["audit"])]
-        assert ev.count("vote_ignored") == 3 and ev.count("vote_accepted") == 3 and ev.count("ready_for_s1") == 3
+        assert ev.count("vote_ignored") == 3 and ev.count("vote_accepted") == 4 and ev.count("ready_for_s1") == 3
         assert "text_ignored" in ev
 
         # restart keeps state and does not re-read old votes
@@ -275,9 +280,28 @@ def test_text_job_gets_layout():
         pid = list(answer_polls(p, a).values())[0]
         append(p["votes"], {"poll_id": pid, "voter": "x", "selected": ["Normal Print"]})
         a.tick()
+        assert not seen and a.jobs[0]["status"] == J.AWAITING_POLL     # still needs the paper size
+        pid2 = list(answer_polls(p, a).values())[0]
+        append(p["votes"], {"poll_id": pid2, "voter": "x", "selected": ["A5"]})
+        a.tick()
         j = a.jobs[0]
-        assert seen["items"] == ["AB100", "AB200", "AB300"] and seen["mode"] == "normal" and seen["paper"] == "A4"
+        assert seen["items"] == ["AB100", "AB200", "AB300"] and seen["mode"] == "normal" and seen["paper"] == "A5"
         assert j["status"] == J.AWAITING_CONFIRM and j["pages"] == 2 and j["print_file"].endswith(".pdf")
+    finally:
+        shutil.rmtree(d)
+
+
+def test_text_default_paper_when_not_asking():
+    d, p, clock, a = setup()
+    try:
+        json.dump(dict(CFG, text_ask_paper=False), open(p["cfg"], "w"))
+        append(p["inbox"], {"msg_id": "t1", "sender": "s@lid", "kind": "text", "text": "AB100\nAB200"})
+        a.tick(); clock.t += 13; a.tick()
+        pid = list(answer_polls(p, a).values())[0]
+        append(p["votes"], {"poll_id": pid, "voter": "x", "selected": ["Order List"]})
+        a.tick()
+        assert a.jobs[0]["options"] == {"print_type": "Order List", "paper": "A4"}
+        assert a.jobs[0]["status"] == J.AWAITING_CONFIRM
     finally:
         shutil.rmtree(d)
 

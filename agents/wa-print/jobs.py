@@ -151,7 +151,7 @@ def next_poll(job, cfg, habits=None):
     habits = habits or {}
     if job["kind"] == "text" and "print_type" not in job["options"]:
         field, q, opts = "print_type", TYPE_Q, list(cfg["print_types"])
-    elif job["kind"] in ("image", "pdf") and "paper" not in job["options"]:
+    elif "paper" not in job["options"]:     # photos, PDFs and (after the print type) text lists
         field, q, opts = "paper", PAPER_Q, list(cfg["paper_sizes"])
     else:
         return None
@@ -162,7 +162,9 @@ def next_poll(job, cfg, habits=None):
 
 
 def apply_defaults(job, cfg):
-    if job["kind"] == "text" and "paper" not in job["options"]:
+    """Text lists ask for the paper size like everything else. Set "text_ask_paper": false in
+    config to skip that poll and use "text_default_paper" instead."""
+    if job["kind"] == "text" and not cfg.get("text_ask_paper", True) and "paper" not in job["options"]:
         job["options"]["paper"] = cfg.get("text_default_paper", "A4")
 
 
