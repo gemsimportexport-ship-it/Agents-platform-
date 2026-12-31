@@ -240,6 +240,41 @@ def scan_style(gray):
     return out
 
 
+def content_box(gray, pad_frac=0.04, min_ink=0.0015):
+    """Box around everything that is written/printed on a cleaned (white background) page.
+    Specks and thin creases are ignored. Returns (x0, y0, x1, y1) or None for a blank page."""
+    h, w = gray.shape[:2]
+    ink = (gray < 110).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink)
+    keep = np.zeros_like(ink)
+    for i in range(1, n):
+        x, y, bw, bh, a = st[i]
+        # drop dots and hair-thin streaks: real strokes are at least a few pixels tall or wide
+        if a >= 0.00001 * h * w and max(bw, bh) >= 0.006 * max(h, w):
+            keep[lab == i] = 1
+    if keep.mean() < min_ink * 0.1 and keep.sum() < 50:
+        return None
+    # ignore a lone stroke far from the text (a ruler line, a page border): use row/column density
+    rows, cols = keep.sum(1), keep.sum(0)
+    ry, cx = np.where(rows >= max(2, 0.004 * w))[0], np.where(cols >= max(2, 0.004 * h))[0]
+    if len(ry) < 3 or len(cx) < 3:
+        return None
+    pad = int(pad_frac * max(h, w))
+    return (max(0, cx[0] - pad), max(0, ry[0] - pad), min(w, cx[-1] + 1 + pad), min(h, ry[-1] + 1 + pad))
+
+
+def trim_to_content(gray):
+    """Crop the blank paper around the content (only when it saves a real amount of paper)."""
+    box = content_box(gray)
+    if box is None:
+        return gray, False
+    x0, y0, x1, y1 = box
+    h, w = gray.shape[:2]
+    if (x1 - x0) * (y1 - y0) > 0.85 * h * w:
+        return gray, False          # the content already fills the page
+    return gray[y0:y1, x0:x1], True
+
+
 def limit_size(img, side=MAX_SIDE):
     h, w = img.shape[:2]
     s = side / max(h, w)
@@ -275,6 +310,10 @@ def scan_image(bgr, find_paper=True):
         gray[:, :b] = 255
         gray[:, -b:] = 255
     steps.append("shadows removed, black and white, high contrast")
+    if find_paper:   # photos only: PDF pages keep their own layout
+        gray, trimmed = trim_to_content(gray)
+        if trimmed:
+            steps.append("blank paper around the writing cropped")
     return gray, steps
 
 
