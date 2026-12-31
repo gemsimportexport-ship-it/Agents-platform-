@@ -29,6 +29,7 @@ P = {
     "jobs": os.path.join(HERE, "data", "jobs.json"),
     "state": os.path.join(HERE, "data", "state.json"),
     "audit": os.path.join(HERE, "data", "audit.jsonl"),
+    "learn": os.path.join(HERE, "data", "learning.json"),
     "files": os.path.join(HERE, "data", "inbox"),
     "out": os.path.join(HERE, "data", "out"),
     "votes": os.environ.get("WA_POLL_VOTES_FILE", os.path.join(ROOT, "services", "wa-capture", "poll_votes.jsonl")),
@@ -124,6 +125,8 @@ class Agent:
             "votes": st.get("votes", os.path.getsize(self.p["votes"]) if os.path.exists(self.p["votes"]) else 0),
             "res": st.get("res", os.path.getsize(self.p["res"]) if os.path.exists(self.p["res"]) else 0),
         }
+        # What people usually choose: {"all": {field: {choice: n}}, "sender:<id>": {...}}
+        self.learned = load_json(self.p["learn"], {})
         # Every WhatsApp message id ever put in a job. A message is never handled twice.
         self.seen = {m.get("msg_id") for j in self.jobs for m in j["messages"] if m.get("msg_id")}
         self.pending_cmds = {}  # cmd id -> (job_id, poll index) or ("notice", job_id)
@@ -235,9 +238,24 @@ class Agent:
             self.notice(j, f"{what} could not be printed: {j['error']}")
         return True
 
+    def habits_for(self, job):
+        """Per field: the sender's own counts once there are enough votes, else everybody's."""
+        mine = self.learned.get("sender:" + job["sender"], {})
+        everyone = self.learned.get("all", {})
+        out = {}
+        for field in set(mine) | set(everyone):
+            own = mine.get(field, {})
+            out[field] = own if sum(own.values()) >= J.MIN_LEARN_VOTES else everyone.get(field, {})
+        return out
+
+    def learn(self, job, field, choice):
+        for key in ("all", "sender:" + job["sender"]):
+            slot = self.learned.setdefault(key, {}).setdefault(field, {})
+            slot[choice] = slot.get(choice, 0) + 1
+
     def ask_next(self, job):
         J.apply_defaults(job, self.cfg)
-        poll = J.next_poll(job, self.cfg)
+        poll = J.next_poll(job, self.cfg, self.habits_for(job))
         if poll:
             poll.update({"cmd_id": None, "poll_id": None, "sent_at": None, "answer": None})
             poll["cmd_id"] = self.enqueue({"op": "send-poll", "group_jid": self.cfg["group_jid"],
@@ -245,7 +263,8 @@ class Agent:
             job["polls"].append(poll)
             self.pending_cmds[poll["cmd_id"]] = (job["job_id"], len(job["polls"]) - 1)
             job["status"] = J.AWAITING_POLL
-            self.audit("poll_requested", job_id=job["job_id"], field=poll["field"], options=poll["options"])
+            self.audit("poll_requested", job_id=job["job_id"], field=poll["field"], options=poll["options"],
+                       usual=poll.get("usual"))
         else:
             if job["kind"] in ("image", "pdf") and not self.prepare(job):
                 return
@@ -361,6 +380,8 @@ class Agent:
             if not job:
                 continue
             if ok:
+                poll = J.find_poll(self.jobs, v["poll_id"])[1]
+                self.learn(job, poll["field"], reason)
                 self.audit("vote_accepted", job_id=job["job_id"], poll_id=v["poll_id"], choice=reason,
                            voter=v.get("voter"))
                 self.ask_next(job)
@@ -391,6 +412,7 @@ class Agent:
         self.expire()
         save_json(self.p["jobs"], self.jobs)
         save_json(self.p["state"], self.state)
+        save_json(self.p["learn"], self.learned)
 
 
 def print_status():

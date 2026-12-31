@@ -105,15 +105,36 @@ def describe(job):
     return f"model list ({items} items)"
 
 
-def next_poll(job, cfg):
-    """The poll this job needs next, or None when every choice is made."""
+MIN_LEARN_VOTES = 3      # votes needed before the agent suggests a usual choice
+USUAL_SHARE = 0.6        # the usual choice must be at least this share of the votes
+
+
+def order_by_habit(options, counts):
+    """Most-chosen option first (ties keep the configured order). Returns (options, usual or None).
+    Only the order and a hint change: the poll still needs a person's vote."""
+    counts = counts or {}
+    total = sum(counts.get(o, 0) for o in options)
+    ordered = sorted(options, key=lambda o: -counts.get(o, 0))   # sorted() is stable
+    usual = None
+    if total >= MIN_LEARN_VOTES and counts.get(ordered[0], 0) / total >= USUAL_SHARE:
+        usual = ordered[0]
+    return ordered, usual
+
+
+def next_poll(job, cfg, habits=None):
+    """The poll this job needs next, or None when every choice is made.
+    habits: {field: {choice: count}} learned from earlier votes."""
+    habits = habits or {}
     if job["kind"] == "text" and "print_type" not in job["options"]:
-        return {"field": "print_type", "question": f"{job['job_id']} {describe(job)}\n{TYPE_Q}",
-                "options": list(cfg["print_types"])}
-    if job["kind"] in ("image", "pdf") and "paper" not in job["options"]:
-        return {"field": "paper", "question": f"{job['job_id']} {describe(job)}\n{PAPER_Q}",
-                "options": list(cfg["paper_sizes"])}
-    return None
+        field, q, opts = "print_type", TYPE_Q, list(cfg["print_types"])
+    elif job["kind"] in ("image", "pdf") and "paper" not in job["options"]:
+        field, q, opts = "paper", PAPER_Q, list(cfg["paper_sizes"])
+    else:
+        return None
+    opts, usual = order_by_habit(opts, habits.get(field))
+    hint = f"\n(usually {usual})" if usual else ""
+    return {"field": field, "question": f"{job['job_id']} {describe(job)}\n{q}{hint}", "options": opts,
+            "usual": usual}
 
 
 def apply_defaults(job, cfg):

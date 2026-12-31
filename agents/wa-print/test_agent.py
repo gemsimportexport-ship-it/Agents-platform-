@@ -38,6 +38,7 @@ def lines(path):
 def setup():
     d = tempfile.mkdtemp()
     p = {k: os.path.join(d, k + ".jsonl") for k in ("inbox", "audit", "votes", "cmd", "res")}
+    p["learn"] = os.path.join(d, "learning.json")
     p.update(cfg=os.path.join(d, "cfg.json"), cfg_local=os.path.join(d, "cfg_local.json"), jobs=os.path.join(d, "jobs.json"), state=os.path.join(d, "state.json"))
     json.dump(CFG, open(p["cfg"], "w"))
     clock = Clock()
@@ -364,6 +365,37 @@ def test_s1_not_blocked_by_slow_processing():
         assert got and got["job_id"] == "J9"
         assert waited < 0.5, "S1 had to wait %.1fs for photo processing" % waited
         assert result["ok"] is True and busy["pages"] == 1 and busy["print_file"].endswith("J10.pdf")
+    finally:
+        shutil.rmtree(d)
+
+
+def test_learning_orders_polls_but_never_decides():
+    d, p, clock, a = setup()
+    try:
+        def photo_job(sender, n):
+            append(p["inbox"], {"msg_id": f"{sender}{n}", "sender": sender, "kind": "image", "file": f"{n}.jpg"})
+            a.tick(); clock.t += 13; a.tick()
+            return a.jobs[-1], list(answer_polls(p, a).values())[-1]
+        # first votes: no habit yet, default order
+        job, pid = photo_job("anna@lid", 0)
+        poll = job["polls"][0]
+        assert poll["options"] == ["A4", "A5"] and "usually" not in poll["question"]
+        for n in range(1, 4):                       # anna picks A5 three times
+            append(p["votes"], {"poll_id": pid, "voter": "x", "selected": ["A5"]})
+            a.tick()
+            job, pid = photo_job("anna@lid", n)
+        poll = job["polls"][0]
+        assert poll["options"] == ["A5", "A4"], poll                # usual choice first
+        assert "(usually A5)" in poll["question"]
+        assert job["status"] == J.AWAITING_POLL and "paper" not in job["options"]   # still needs a vote
+        # another sender has no habit of their own, so everybody's habit applies
+        job2, _ = photo_job("bob@lid", 9)
+        assert job2["polls"][0]["options"][0] == "A5"
+        # learning survives a restart
+        b = Agent(p, clock)
+        assert b.learned["all"]["paper"]["A5"] == 3
+        # a split habit gives no "usually" hint
+        assert J.order_by_habit(["A4", "A5"], {"A4": 2, "A5": 2}) == (["A4", "A5"], None)
     finally:
         shutil.rmtree(d)
 
