@@ -1,113 +1,89 @@
-"""wa-print :: layouts -- turn a list of model numbers into a paper-saving printable PDF.
+"""wa-print :: layouts -- turn a list of model numbers into a printable PDF.
 
-Normal Print : boxed cells like an Excel sheet, filled top to bottom down the left column,
-               then the middle column, then the right column.
-Order List   : like a hand-made Excel sheet: pairs of columns "MODELS | QTY.", with an empty
-               QTY. cell right after every model. A grey header row on every page. Rows are taller.
+ONE fixed design for every list: the same font size and the same cell size on A4 and A5, whatever
+the number of models. Nothing is zoomed to fill the page. A bigger page just holds more cells:
 
-Page use: the layout with the fewest pages wins. Among those, the largest readable font wins.
-So if only 2-3 models would spill onto a second page, the font is reduced a little (never
-below MIN_FONT) until everything fits on the page.
+    A5 Order List : 2 column pairs x 24 rows = 48 models per page
+    A4 Order List : 3 column pairs x 35 rows = 105 models per page
+    (Normal Print has narrower cells without a QTY. cell: A5 3 x 27 = 81, A4 4 x 40 = 160)
+
+A short list leaves the rest of the page blank. A long list simply continues on the next page.
+Cells fill from the top of the left column downwards, then the next column to the right.
+
+Normal Print : boxed cells like an Excel sheet.
+Order List   : pairs of columns "MODELS | QTY.", an empty QTY. cell after every model, and a grey
+               header row on top of every column pair.
 """
 import fitz  # PyMuPDF
 
 PAPER_PT = {"A4": (595.28, 841.89), "A5": (419.53, 595.28)}
 MARGIN = 20.0
-MIN_FONT = 8.0
-MAX_COLS = 6
-# The designated font size for each paper and list type. A short list prints at this size and the
-# rest of the page stays blank (no zooming up to fill the page). Only a list too long for one page
-# gets a smaller font, never below MIN_FONT.
-STANDARD_FONT = {("A4", "order"): 14.0, ("A5", "order"): 12.0, ("A4", "normal"): 18.0, ("A5", "normal"): 15.0}
-MAX_COL_W = 300.0     # one column never stretches wider than this, so the QTY. cell stays next to the name
-FONT = "hebo"  # Helvetica Bold: clear to read on a thermal-free office printer
+FONT = "hebo"            # Helvetica Bold
+FONT_SIZE = 11.0         # the single text size, for every paper and list type
+MIN_FIT = 6.0            # one very long name may shrink to this to stay inside its own cell
+ROW_H = {"order": 22.0, "normal": 20.0}      # fixed cell height
+COL_W = {"order": 185.0, "normal": 125.0}    # fixed width of one MODELS (+ QTY.) column
+QTY_W = 40.0             # fixed width of the empty QTY. cell
 CELL_PAD = 4.0
+GREY = (0.6, 0.6, 0.6)
+HEAD = (0.88, 0.88, 0.88)
 
 
 def text_w(text, size):
     return fitz.get_text_length(text, fontname=FONT, fontsize=size)
 
 
-def row_height(size, mode):
-    return size * (2.1 if mode == "order" else 1.7)
-
-
-def qty_w(size):
-    """Width of the empty QTY. cell: room to write 3-4 digits by hand."""
-    return max(size * 3.0, 38.0)
-
-
-def cell_need(items, size, mode):
-    """Width one column (model, plus QTY. cell for the order list) needs at this font size."""
-    longest = max(text_w(t, size) for t in items)
-    return longest + 2 * CELL_PAD + (qty_w(size) if mode == "order" else 0)
+def grid(paper, mode):
+    """(columns across, rows down) that fit on one page. The header row of the order list is not counted."""
+    pw, ph = PAPER_PT[paper]
+    cols = max(1, int((pw - 2 * MARGIN) // COL_W[mode]))
+    usable_h = ph - 2 * MARGIN - (ROW_H[mode] if mode == "order" else 0)
+    rows = max(1, int(usable_h // ROW_H[mode]))
+    return cols, rows
 
 
 def plan(items, paper, mode):
-    """Pick (cols, font size, rows per page, pages)."""
-    pw, ph = PAPER_PT[paper]
-    uw, uh = pw - 2 * MARGIN, ph - 2 * MARGIN
-    best = None
-    size = STANDARD_FONT.get((paper, mode), 14.0)
-    while size >= MIN_FONT - 1e-9:
-        rh = row_height(size, mode)
-        rows = int(uh // rh) - (1 if mode == "order" else 0)   # the order list has a header row
-        need = cell_need(items, size, mode)
-        cols = min(MAX_COLS, int(uw // need))
-        if cols >= 1 and rows >= 1:
-            # use as many columns as the items can fill, so cells stay wide and nothing is cramped
-            cols = max(1, min(cols, -(-len(items) // rows)))
-            per_page = rows * cols
-            pages = -(-len(items) // per_page)
-            cand = (pages, -size, cols)
-            if best is None or cand < best[0]:
-                best = (cand, cols, size, rows, pages)
-        size -= 0.5
-    if best is None:  # a very long text: one column at the smallest size that fits
-        size = max(5.0, min(MIN_FONT, uw / max(text_w(t, 1) for t in items) * 0.9))
-        rows = int(uh // row_height(size, mode)) - (1 if mode == "order" else 0)
-        return {"cols": 1, "size": size, "rows": max(rows, 1), "pages": -(-len(items) // max(rows, 1))}
-    _, cols, size, rows, pages = best
-    return {"cols": cols, "size": size, "rows": rows, "pages": pages}
+    cols, rows = grid(paper, mode)
+    per_page = cols * rows
+    pages = -(-len(items) // per_page)
+    return {"cols": cols, "size": FONT_SIZE, "rows": rows, "pages": pages, "per_page": per_page}
+
+
+def fit_size(text, width):
+    """The standard size, or smaller only for a name too long for its cell."""
+    w = text_w(text, FONT_SIZE)
+    return FONT_SIZE if w <= width else max(MIN_FIT, FONT_SIZE * width / w)
 
 
 def build_layout_pdf(items, paper, mode, out_path):
-    """mode: 'order' or 'normal'. Returns {'pages', 'cols', 'size', 'items'}."""
+    """mode: 'order' or 'normal'. Returns {'pages', 'cols', 'size', 'items', 'per_page'}."""
     items = [i.strip() for i in items if i and i.strip()]
     if not items:
         raise ValueError("no items to print")
     pl = plan(items, paper, mode)
     pw, ph = PAPER_PT[paper]
-    cols, size, rows = pl["cols"], pl["size"], pl["rows"]
-    uw = pw - 2 * MARGIN
-    cw = min(uw / cols, MAX_COL_W)
-    rh = row_height(size, mode)
-    per_page = rows * cols
+    cols, rows, per_page = pl["cols"], pl["rows"], pl["per_page"]
+    cw, rh = COL_W[mode], ROW_H[mode]
+    top = MARGIN + (rh if mode == "order" else 0)
     doc = fitz.open()
-    grey = (0.6, 0.6, 0.6)
-    head = (0.88, 0.88, 0.88)
     for start in range(0, len(items), per_page):
         chunk = items[start:start + per_page]
         page = doc.new_page(width=pw, height=ph)
-        top = MARGIN + (rh if mode == "order" else 0)
-        if mode == "order":
-            qw = qty_w(size)
-            hs = min(size * 0.85, 14)
-            for col in range(min(cols, -(-len(chunk) // rows))):
+        used_cols = -(-len(chunk) // rows)
+        if mode == "order":                          # header on top of each column pair that is used
+            for col in range(used_cols):
                 x0 = MARGIN + col * cw
-                for label, xa, xb in (("MODELS", x0, x0 + cw - qw), ("QTY.", x0 + cw - qw, x0 + cw)):
-                    r = fitz.Rect(xa, MARGIN, xb, MARGIN + rh)
-                    page.draw_rect(r, color=grey, fill=head, width=0.5)
-                    page.insert_text((xa + CELL_PAD + 2, MARGIN + rh / 2 + hs * 0.35), label, fontname=FONT, fontsize=hs)
+                for label, xa, xb in (("MODELS", x0, x0 + cw - QTY_W), ("QTY.", x0 + cw - QTY_W, x0 + cw)):
+                    page.draw_rect(fitz.Rect(xa, MARGIN, xb, MARGIN + rh), color=GREY, fill=HEAD, width=0.5)
+                    page.insert_text((xa + CELL_PAD + 2, MARGIN + rh / 2 + 3.5), label, fontname=FONT, fontsize=9)
         for k, text in enumerate(chunk):
-            col, row = divmod(k, rows)          # fill down the left column first, then the next
+            col, row = divmod(k, rows)               # down the left column first, then the next column
             x0, y0 = MARGIN + col * cw, top + row * rh
-            ty = y0 + rh / 2 + size * 0.35
+            name_w = cw - (QTY_W if mode == "order" else 0)
+            page.draw_rect(fitz.Rect(x0, y0, x0 + name_w, y0 + rh), color=GREY, width=0.5)
             if mode == "order":
-                page.draw_rect(fitz.Rect(x0, y0, x0 + cw - qw, y0 + rh), color=grey, width=0.5)
-                page.draw_rect(fitz.Rect(x0 + cw - qw, y0, x0 + cw, y0 + rh), color=grey, width=0.5)  # empty QTY. cell
-            else:
-                page.draw_rect(fitz.Rect(x0, y0, x0 + cw, y0 + rh), color=grey, width=0.5)
-            page.insert_text((x0 + CELL_PAD + 2, ty), text, fontname=FONT, fontsize=size)
+                page.draw_rect(fitz.Rect(x0 + name_w, y0, x0 + cw, y0 + rh), color=GREY, width=0.5)   # empty QTY. cell
+            size = fit_size(text, name_w - 2 * CELL_PAD - 2)
+            page.insert_text((x0 + CELL_PAD + 2, y0 + rh / 2 + size * 0.35), text, fontname=FONT, fontsize=size)
     doc.save(out_path, garbage=3, deflate=True)
-    return {"pages": len(doc), "cols": cols, "size": round(size, 1), "items": len(items)}
+    return {"pages": len(doc), "cols": cols, "size": FONT_SIZE, "items": len(items), "per_page": per_page}

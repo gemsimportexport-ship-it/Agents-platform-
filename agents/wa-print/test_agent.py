@@ -248,39 +248,50 @@ def test_layouts():
             assert all(n in text for n in names), "an item is missing from the page"
             if mode == "order":
                 assert "MODELS" in text and "QTY." in text
-        # a few items too many for the big font: the font shrinks instead of adding a page
-        for n in range(20, 80):
-            items = [f"RX{5000 + i}" for i in range(n)]
-            r = L.build_layout_pdf(items, "A5", "normal", os.path.join(d, "x.pdf"))
-            fewer = L.plan(items, "A5", "normal")
-            assert fewer["pages"] == r["pages"]
         big = [f"MODEL-{i:04d}" for i in range(400)]
         r = L.build_layout_pdf(big, "A4", "order", os.path.join(d, "big.pdf"))
-        assert r["pages"] >= 2 and r["size"] >= 8.0
+        assert r["pages"] == -(-400 // r["per_page"]) and r["pages"] >= 2
         doc = fitz.open(os.path.join(d, "big.pdf"))
-        assert all(f"MODEL-{i:04d}" in "".join(p.get_text() for p in doc) for i in (0, 199, 399))
-        # one long text must still produce a page, never crash
-        L.build_layout_pdf(["X" * 90], "A5", "normal", os.path.join(d, "long.pdf"))
+        alltext = "".join(p.get_text() for p in doc)
+        assert all(f"MODEL-{i:04d}" in alltext for i in (0, 199, 399))
+        L.build_layout_pdf(["X" * 90], "A5", "normal", os.path.join(d, "long.pdf"))   # one very long name must not crash
     finally:
         shutil.rmtree(d)
 
 
-def test_short_lists_keep_the_standard_size():
+def test_one_fixed_size_for_every_list():
     try:
         import layouts as L
+        import fitz
     except ImportError:
         return
-    for paper in ("A4", "A5"):
+    # A5 holds about 50 models and A4 about twice as many, at the SAME font and cell size
+    assert L.grid("A5", "order") == (2, 24) and L.grid("A4", "order") == (3, 35)
+    assert 45 <= 2 * 24 <= 55 and 90 <= 3 * 35 <= 110
+    d = tempfile.mkdtemp()
+    try:
+        def cell_sizes(paper, mode, n):
+            out = os.path.join(d, "x.pdf")
+            r = L.build_layout_pdf([f"SAM A{i}" for i in range(n)], paper, mode, out)
+            page = fitz.open(out)[0]
+            sizes = {round(sp["size"], 1) for b in page.get_text("dict")["blocks"] for ln in b.get("lines", []) for sp in ln["spans"]
+                     if sp["text"].startswith("SAM")}
+            cells = {(round(r_.width, 1), round(r_.height, 1)) for r_ in (d_["rect"] for d_ in page.get_drawings())}
+            return r, sizes, cells
         for mode in ("order", "normal"):
-            std = L.STANDARD_FONT[(paper, mode)]
-            for n in (1, 3, 8, 14):                    # short lists: never zoomed above the standard size
-                pl = L.plan([f"SAM A{i}" for i in range(n)], paper, mode)
-                assert pl["size"] == std and pl["pages"] == 1 and pl["cols"] == 1, (paper, mode, n, pl)
-            # a long list shrinks only as far as needed, never below the minimum
-            pl = L.plan([f"MODEL {i}X" for i in range(127)], paper, mode)
-            assert L.MIN_FONT <= pl["size"] < std
-    # one column never stretches across the whole page
-    assert L.MAX_COL_W < L.PAPER_PT["A4"][0] - 2 * L.MARGIN
+            seen = None
+            for paper in ("A4", "A5"):
+                for n in (1, 3, 14, 40):                      # few or many models: never zoomed
+                    r, sizes, cells = cell_sizes(paper, mode, n)
+                    assert sizes == {L.FONT_SIZE}, (paper, mode, n, sizes)
+                    assert r["pages"] == 1
+                    seen = seen or cells
+                    assert cells & seen, (paper, mode, n)      # the same cell sizes on every paper and count
+        # a full A5 page holds 48 order-list models; the 49th starts page two
+        assert L.plan(["m"] * 48, "A5", "order")["pages"] == 1 and L.plan(["m"] * 49, "A5", "order")["pages"] == 2
+        assert L.plan(["m"] * 105, "A4", "order")["pages"] == 1 and L.plan(["m"] * 106, "A4", "order")["pages"] == 2
+    finally:
+        shutil.rmtree(d)
 
 
 def test_text_job_gets_layout():
