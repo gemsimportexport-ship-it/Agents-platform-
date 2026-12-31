@@ -73,22 +73,37 @@ def call(method, path, body=None, timeout=20, raw=False):
         return r.status, (json.loads(payload.decode("utf-8")) if payload else None)
 
 
+def call_retry(method, path, body=None, tries=3, timeout=30, raw=False):
+    """Like call(), but tries again when the VPS is slow to answer."""
+    last = None
+    for i in range(tries):
+        try:
+            return call(method, path, body, timeout=timeout, raw=raw)
+        except (urllib.error.URLError, OSError) as e:
+            if isinstance(e, urllib.error.HTTPError):
+                raise
+            last = e
+            log("VPS slow or unreachable (%s), try %d of %d" % (e, i + 1, tries))
+            time.sleep(2)
+    raise last
+
+
 def fetch_next(problem=""):
     code, job = call("GET", "/next?worker=S1&problem=" + urllib.parse.quote(problem or ""))
     return job if code == 200 else None
 
 
 def download_pdf(job_id):
-    code, data = call("GET", "/file/" + urllib.parse.quote(job_id), raw=True, timeout=60)
+    code, data = call_retry("GET", "/file/" + urllib.parse.quote(job_id), raw=True, timeout=60)
     return data
 
 
 def report_status(job_id, status):
-    return call("POST", "/status/" + urllib.parse.quote(job_id), {"status": status})
+    return call_retry("POST", "/status/" + urllib.parse.quote(job_id), {"status": status})
 
 
 def report_result(job_id, **body):
-    return call("POST", "/result/" + urllib.parse.quote(job_id), body)
+    return call_retry("POST", "/result/" + urllib.parse.quote(job_id), body, tries=5)
 
 
 # ---------------------------------------------------------------- pages -> pictures
@@ -306,7 +321,10 @@ def run_job(job):
         report_result(jid, ok=False, cancelled=True)
         return
     try:
-        report_status(jid, "printing")
+        try:
+            report_status(jid, "printing")      # information only: a slow reply must not stop the print
+        except Exception as e:
+            log("%s could not report 'printing' (%s); printing anyway" % (jid, e))
         if job.get("dry_run"):
             log("%s dry run: not printed" % jid)
             report_result(jid, ok=True, dry_run=True)

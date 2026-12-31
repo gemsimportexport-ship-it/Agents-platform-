@@ -259,6 +259,15 @@ class Agent:
         import processing  # loaded only when needed, so the queue still runs if a library is missing
         return processing.build_print_pdf(files, paper, out_path)
 
+    def _unlocked(self, fn, *args):
+        """Run slow work (photo processing, layout) without holding the queue lock, so the S1
+        station is never kept waiting. The job is in 'Processing', which S1 never touches."""
+        self.lock.release()
+        try:
+            return fn(*args)
+        finally:
+            self.lock.acquire()
+
     def layout(self, items, paper, mode, out_path):
         import layouts
         return layouts.build_layout_pdf(items, paper, mode, out_path)
@@ -271,7 +280,7 @@ class Agent:
         os.makedirs(self.p["out"], exist_ok=True)
         out_path = os.path.join(self.p["out"], job["job_id"] + ".pdf")
         try:
-            rep = self.layout(items, job["options"].get("paper", "A4"), mode, out_path)
+            rep = self._unlocked(self.layout, items, job["options"].get("paper", "A4"), mode, out_path)
         except Exception as e:
             job["status"] = J.FAILED
             job["error"] = f"Layout failed: {type(e).__name__}: {e}"
@@ -289,7 +298,7 @@ class Agent:
         os.makedirs(self.p["out"], exist_ok=True)
         out_path = os.path.join(self.p["out"], job["job_id"] + ".pdf")
         try:
-            rep = self.process(files, job["options"].get("paper", "A4"), out_path)
+            rep = self._unlocked(self.process, files, job["options"].get("paper", "A4"), out_path)
         except Exception as e:
             rep = {"files": [], "pages": 0, "fatal": f"{type(e).__name__}: {e}"}
         bad = [f for f in rep.get("files", []) if f.get("error")]
@@ -366,8 +375,12 @@ class Agent:
                            f"{self.cfg.get('poll_timeout_min', 30)} minutes. Please send the files again.")
 
     def tick(self):
+        t0 = time.time()
         with self.lock:
             self._tick()
+        took = time.time() - t0
+        if took > 3:
+            self.audit("slow_tick", seconds=round(took, 1))
 
     def _tick(self):
         self.cfg = load_cfg(self.p) or self.cfg

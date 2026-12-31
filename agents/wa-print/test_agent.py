@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -326,6 +327,43 @@ def test_local_config_overrides():
         json.dump({"dry_run": False}, open(p["cfg_local"], "w"))
         a.tick()
         assert a.cfg["dry_run"] is False and a.cfg["group_window_sec"] == 12   # only the named key changes
+    finally:
+        shutil.rmtree(d)
+
+
+def test_s1_not_blocked_by_slow_processing():
+    import threading
+    d, p, clock, a = setup()
+    try:
+        started = threading.Event()
+
+        def slow(files, paper, out_path):
+            started.set()
+            time.sleep(1.5)
+            return {"files": [{"file": f, "steps": ["slow"]} for _, f in files], "pages": 1, "original_pdf": None}
+        a.process = slow
+        base = {"sender": "s", "sender_name": "", "kind": "image", "polls": [], "last_msg_at": 1, "printed_at": None, "error": None}
+        ready = dict(base, job_id="J9", messages=[{"file": "a.jpg", "kind": "image"}], status=J.AWAITING_CONFIRM,
+                     options={"paper": "A4"}, received_at=1, print_file="x", pages=1)
+        busy = dict(base, job_id="J10", messages=[{"file": "b.jpg", "kind": "image"}], status=J.WAITING,
+                    options={"paper": "A4"}, received_at=2)
+        a.jobs += [ready, busy]
+        result = {}
+
+        def like_tick():
+            with a.lock:                      # the main loop holds the lock while it works
+                result["ok"] = a.prepare(busy)
+        th = threading.Thread(target=like_tick)
+        th.start()
+        assert started.wait(3), "processing never started"
+        t0 = time.time()
+        with a.lock:                          # what an S1 request does
+            got = a.s1_next("S1", "")
+        waited = time.time() - t0
+        th.join()
+        assert got and got["job_id"] == "J9"
+        assert waited < 0.5, "S1 had to wait %.1fs for photo processing" % waited
+        assert result["ok"] is True and busy["pages"] == 1 and busy["print_file"].endswith("J10.pdf")
     finally:
         shutil.rmtree(d)
 
