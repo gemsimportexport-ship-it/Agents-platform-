@@ -481,6 +481,30 @@ def test_wide_photo_makes_portrait_page():
         shutil.rmtree(d)
 
 
+def test_popup_content_and_window():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("s1h", os.path.join(HERE, "s1", "s1_print_helper.py"))
+    h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+    job = {"job_id": "P1-001", "paper": "A4", "pages": 3, "what": "3 images", "dry_run": False}
+    sp = h.confirm_spec(job, "Canon LBP2900 (Copy 1)")
+    blocks = {b["caption"]: b["big"] for b in sp["blocks"]}
+    assert blocks["paper size"] == "A4" and blocks["sheets needed"] == "3"          # paper size and page count are shown big
+    assert ("Pages", "3 pages, printed on one side") in sp["rows"] and sp["pill"] is None
+    one = h.confirm_spec(dict(job, pages=1, dry_run=True), "Canon")
+    assert {b["caption"] for b in one["blocks"]} == {"paper size", "sheet needed"} and one["pill"][0].startswith("TEST MODE")
+    pr = h.problem_spec(job, "Canon", "Printer is OFFLINE (switched off or cable unplugged)")
+    assert [b[1] for b in pr["buttons"]] == ["RETRY", "CANCEL"]
+    try:
+        import tkinter
+        tkinter.Tk().destroy()
+    except Exception:
+        print("SKIP popup window (no screen for tkinter)")
+        return
+    assert h.confirm_popup(job, "Canon", auto=(300, "CONFIRM")) == "CONFIRM"
+    assert h.confirm_popup(job, "Canon", auto=(300, "CANCEL")) == "CANCEL"
+    assert h.problem_popup(job, "Canon", "Printer is out of paper", auto=(300, "RETRY")) == "RETRY"
+
+
 def test_duplicate_message_and_second_instance():
     from agent import acquire_single_instance
     d, p, clock, a = setup()
