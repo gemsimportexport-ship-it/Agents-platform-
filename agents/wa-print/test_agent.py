@@ -98,6 +98,17 @@ def test_text_classifier_real_lists():
     assert J.classify_text("APPLE\nIphone 7\nSAMSUNG\nSamsung A16")[1][0] == "APPLE"   # headings are kept as rows
 
 
+def test_whatsapp_formatted_list():
+    text = ("*SAMSUNG*\U0001F985\U0001F985\n*SAM M01*\n*SAM A03*\n*SAM A03S*\n*SAM A04S*\n*SAM A06(5G)*\n*SAM M06*\n"
+            "*SAM A08*\n*SAM A12*\n*SAM A13(5G)*\n*SAM A17*\n*SAM A21S*\n*SAM A22(5G)*\n*SAM A27(5G)*\n*SAM F70FE*\n\n"
+            "*OPPO*\U0001F985\U0001F985\n*OPPO A5(5G)*\n*OPPO A3X*")
+    kind, items = J.classify_text(text)
+    assert kind == "models", kind
+    assert items[0] == "SAMSUNG" and "SAM A06(5G)" in items and "OPPO A5(5G)" in items
+    assert not any(c in "".join(items) for c in "*_~\U0001F985"), items
+    assert J.split_items("X1 (5G, 4G), Y2") == ["X1 (5G, 4G)", "Y2"]
+
+
 def test_grouping_first_vote_and_ready():
     d, p, clock, a = setup()
     try:

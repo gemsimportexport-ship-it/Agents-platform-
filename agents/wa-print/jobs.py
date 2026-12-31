@@ -34,16 +34,21 @@ TYPE_Q = "How should this be printed?"
 _MODEL_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9][A-Za-z0-9\-/._]{2,24}$")
 
 
+def clean_item(p):
+    """Make one line printable: no WhatsApp bold/italic marks, no emoji or other symbols the
+    printing font cannot draw, no bullets, no stray dots."""
+    p = re.sub(r"[*_~`]", "", p)                                    # *bold*  _italic_  ~strike~
+    p = re.sub(r"[^\x20-\x7E\u00A0-\u00FF]", "", p)                 # emoji, arrows, fancy symbols
+    p = re.sub(r"^\s*(?:\d+[.)]\s+|[-\u2022\u00B7>]+\s*)", "", p)   # '1. ' / '- ' bullets
+    p = re.sub(r"\s+", " ", p).strip()
+    return p.rstrip(".:").strip()
+
+
 def split_items(text):
-    """Split a message into list items (lines, commas or semicolons)."""
-    parts = re.split(r"[\n,;]+", text or "")
-    out = []
-    for p in parts:
-        p = re.sub(r"^\s*(?:\d+[.)]\s+|[-*\u2022]\s*)", "", p).strip()  # drop '1. ' / '- ' bullets
-        p = p.rstrip(".:")                                                # 'IQOO Z9.' -> 'IQOO Z9'
-        if p:
-            out.append(p)
-    return out
+    """Split a message into list items (lines, commas or semicolons). Commas inside brackets,
+    like 'A13(5G, 4G)', do not split."""
+    parts = re.split(r"[\n;]+|,(?![^(]*\))", text or "")
+    return [i for i in (clean_item(p) for p in parts) if i]
 
 
 # Words that show a line is a sentence, not a product name.
