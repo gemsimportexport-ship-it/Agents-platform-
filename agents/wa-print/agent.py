@@ -182,6 +182,17 @@ class Agent:
                 self.audit(ev, **data)
 
     # ---------- S1 print station (called by s1_server) ----------
+    def usual_orientation(self, kind):
+        """The sheet orientation chosen most often in the last 7 jobs of this kind (ties: the latest)."""
+        recent = self.learned.get("orientation_recent", {}).get(kind, [])[-7:]
+        if not recent:
+            return "portrait"
+        counts = {o: recent.count(o) for o in set(recent)}
+        best = max(counts.values())
+        for o in reversed(recent):
+            if counts[o] == best:
+                return o
+
     def s1_next(self, worker, problem):
         if problem != self.printer_problem:
             self.printer_problem = problem
@@ -194,23 +205,39 @@ class Agent:
         j = min(waiting, key=lambda x: x["received_at"])
         j["claimed_at"] = now
         self.audit("offered_to_s1", job_id=j["job_id"], worker=worker)
+        can_turn = bool(j.get("print_file_landscape"))       # photo / PDF jobs have both versions
         return {"job_id": j["job_id"], "paper": j["options"].get("paper", "A4"), "pages": j.get("pages", 1),
-                "what": J.describe(j), "dry_run": bool(self.cfg.get("dry_run", True))}
+                "what": J.describe(j), "dry_run": bool(self.cfg.get("dry_run", True)),
+                "orientations": ["portrait", "landscape"] if can_turn else ["portrait"],
+                "suggested": self.usual_orientation(j["kind"]) if can_turn else "portrait"}
 
-    def s1_file(self, job_id):
+    def s1_file(self, job_id, orientation="portrait"):
         j = self.job(job_id)
-        if not j or j["status"] not in (J.AWAITING_CONFIRM, J.PRINTING) or not j.get("print_file"):
+        if not j or j["status"] not in (J.AWAITING_CONFIRM, J.PRINTING):
+            return None
+        path = j.get("print_file_landscape") if orientation == "landscape" else j.get("print_file")
+        if not path:
             return None
         try:
-            with open(j["print_file"], "rb") as f:
+            with open(path, "rb") as f:
                 return f.read()
         except OSError:
             return None
 
-    def s1_status(self, job_id, status):
+    def s1_status(self, job_id, status, body=None):
         j = self.job(job_id)
         if not j or status != "printing" or j["status"] not in (J.AWAITING_CONFIRM, J.PRINTING):
             return False
+        chosen = (body or {}).get("orientation")
+        if chosen in ("portrait", "landscape"):
+            suggested = self.usual_orientation(j["kind"])
+            j["options"]["orientation"] = chosen
+            if j.get("print_file_landscape"):
+                recent = self.learned.setdefault("orientation_recent", {}).setdefault(j["kind"], [])
+                recent.append(chosen)
+                del recent[:-10]
+            self.audit("orientation_chosen", job_id=job_id, chosen=chosen, suggested=suggested,
+                       changed=chosen != suggested)
         j["status"] = J.PRINTING
         self.audit("confirmed_on_s1", job_id=job_id)
         return True
@@ -274,9 +301,9 @@ class Agent:
             self.audit("ready_for_s1", job_id=job["job_id"], options=job["options"],
                        print_file=job.get("print_file"), dry_run=bool(self.cfg.get("dry_run", True)))
 
-    def process(self, files, paper, out_path):
+    def process(self, files, paper, out_path, out_landscape=None):
         import processing  # loaded only when needed, so the queue still runs if a library is missing
-        return processing.build_print_pdf(files, paper, out_path)
+        return processing.build_print_pdf(files, paper, out_path, out_landscape)
 
     def _unlocked(self, fn, *args):
         """Run slow work (photo processing, layout) without holding the queue lock, so the S1
@@ -316,8 +343,9 @@ class Agent:
         files = [(m["kind"], os.path.join(self.p["files"], m["file"])) for m in job["messages"] if m.get("file")]
         os.makedirs(self.p["out"], exist_ok=True)
         out_path = os.path.join(self.p["out"], job["job_id"] + ".pdf")
+        out_land = os.path.join(self.p["out"], job["job_id"] + "_landscape.pdf")
         try:
-            rep = self._unlocked(self.process, files, job["options"].get("paper", "A4"), out_path)
+            rep = self._unlocked(self.process, files, job["options"].get("paper", "A4"), out_path, out_land)
         except Exception as e:
             rep = {"files": [], "pages": 0, "fatal": f"{type(e).__name__}: {e}"}
         bad = [f for f in rep.get("files", []) if f.get("error")]
@@ -330,6 +358,7 @@ class Agent:
                              f"Please send it again.")
             return False
         job["print_file"] = rep.get("original_pdf") or out_path
+        job["print_file_landscape"] = rep.get("landscape_file")
         job["pages"] = rep["pages"]
         if bad:
             job["warning"] = f"{len(bad)} file(s) could not be read and were skipped"

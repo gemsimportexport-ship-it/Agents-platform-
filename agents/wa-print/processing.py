@@ -358,11 +358,16 @@ def _png(gray):
     return buf.tobytes()
 
 
-def add_image_page(doc, gray, paper):
+def page_size(paper, orientation):
     pw, ph = PAPER_PT[paper]
+    return (ph, pw) if orientation == "landscape" else (pw, ph)
+
+
+def add_image_page(doc, gray, paper, orientation="portrait"):
+    """One sheet with the picture upright and fitted inside the margins. The sheet is portrait or
+    landscape as chosen; the picture is never turned."""
+    pw, ph = page_size(paper, orientation)
     h, w = gray.shape[:2]
-    # Always a portrait page with the picture upright, whatever shape the photo has. A wide
-    # photo is fitted to the page width (never turned sideways), so the sheet comes out portrait.
     page = doc.new_page(width=pw, height=ph)
     box = fitz.Rect(MARGIN_PT, MARGIN_PT, pw - MARGIN_PT, ph - MARGIN_PT)
     s = min(box.width / w, box.height / h)
@@ -372,40 +377,71 @@ def add_image_page(doc, gray, paper):
     page.insert_image(fitz.Rect(x0, y0, x0 + iw, y0 + ih), stream=_png(gray))
 
 
-def build_print_pdf(files, paper, out_path):
-    """files: list of (kind, path). Returns a report dict: pages, steps per file, original_used."""
-    out = fitz.open()
-    report = {"files": [], "pages": 0, "original_pdf": None}
+def add_kept_page(doc, src, pno, paper, orientation="portrait"):
+    """A clean PDF page kept as it is. On a landscape sheet it is turned 90 degrees and fitted."""
+    if orientation == "portrait":
+        doc.insert_pdf(src, from_page=pno, to_page=pno)
+        return
+    pw, ph = page_size(paper, "landscape")
+    page = doc.new_page(width=pw, height=ph)
+    page.show_pdf_page(fitz.Rect(MARGIN_PT, MARGIN_PT, pw - MARGIN_PT, ph - MARGIN_PT), src, pno, rotate=90)
+
+
+def build_print_pdf(files, paper, out_path, out_landscape=None):
+    """files: list of (kind, path). Writes the portrait PDF to out_path and, when out_landscape is
+    given, the same pages on landscape sheets. Returns a report dict."""
+    docs = {"portrait": fitz.open()}
+    if out_landscape:
+        docs["landscape"] = fitz.open()
+    report = {"files": [], "pages": 0, "original_pdf": None, "landscape_file": None}
+
+    def add_image(gray):
+        for o, d in docs.items():
+            add_image_page(d, gray, paper, o)
+
+    def add_kept(src, i):
+        for o, d in docs.items():
+            add_kept_page(d, src, i, paper, o)
+
     if len(files) == 1 and files[0][0] == "pdf":
         src = fitz.open(files[0][1])
         checks = [page_is_clean_text(p) for p in src]
         if checks and all(ok for ok, _ in checks):
-            report["original_pdf"] = files[0][1]
+            report["original_pdf"] = files[0][1]       # portrait = the original file, untouched
             report["pages"] = len(src)
             report["files"].append({"file": files[0][1], "steps": ["all pages clean black text, original kept"]})
+            if out_landscape:
+                land = fitz.open()
+                for i in range(len(src)):
+                    add_kept_page(land, src, i, paper, "landscape")
+                land.save(out_landscape, garbage=3, deflate=True)
+                report["landscape_file"] = out_landscape
             return report
     for kind, path in files:
         entry = {"file": path, "steps": []}
         try:
             if kind == "image":
                 gray, steps = scan_image(load_image(path))
-                add_image_page(out, gray, paper)
+                add_image(gray)
                 entry["steps"] = steps
             else:
                 src = fitz.open(path)
                 for i, p in enumerate(src):
                     ok, why = page_is_clean_text(p)
                     if ok:
-                        out.insert_pdf(src, from_page=i, to_page=i)
+                        add_kept(src, i)
                         entry["steps"].append(f"page {i + 1}: kept ({why})")
                     else:
                         gray, _ = scan_image(render_page(p), find_paper=False)
-                        add_image_page(out, gray, paper)
+                        add_image(gray)
                         entry["steps"].append(f"page {i + 1}: converted ({why})")
         except Exception as e:
             entry["error"] = f"{type(e).__name__}: {e}"
         report["files"].append(entry)
-    report["pages"] = len(out)
-    if len(out):
-        out.save(out_path, garbage=3, deflate=True)
+    report["pages"] = len(docs["portrait"])
+    if report["pages"]:
+        docs["portrait"].save(out_path, garbage=3, deflate=True)
+        if out_landscape:
+            docs["landscape"].save(out_landscape, garbage=3, deflate=True)
+            report["landscape_file"] = out_landscape
     return report

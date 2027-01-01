@@ -52,8 +52,9 @@ def fake_layout(items, paper, mode, out_path):
     return {"pages": 1, "cols": 1, "size": 12.0, "items": len(items)}
 
 
-def fake_process(files, paper, out_path):
-    return {"files": [{"file": f, "steps": ["fake"]} for _, f in files], "pages": len(files), "original_pdf": None}
+def fake_process(files, paper, out_path, out_landscape=None):
+    return {"files": [{"file": f, "steps": ["fake"]} for _, f in files], "pages": len(files), "original_pdf": None,
+            "landscape_file": out_landscape}
 
 
 def answer_polls(p, agent):
@@ -420,10 +421,11 @@ def test_s1_not_blocked_by_slow_processing():
     try:
         started = threading.Event()
 
-        def slow(files, paper, out_path):
+        def slow(files, paper, out_path, out_landscape=None):
             started.set()
             time.sleep(1.5)
-            return {"files": [{"file": f, "steps": ["slow"]} for _, f in files], "pages": 1, "original_pdf": None}
+            return {"files": [{"file": f, "steps": ["slow"]} for _, f in files], "pages": 1, "original_pdf": None,
+                    "landscape_file": out_landscape}
         a.process = slow
         base = {"sender": "s", "sender_name": "", "kind": "image", "polls": [], "last_msg_at": 1, "printed_at": None, "error": None}
         ready = dict(base, job_id="J9", messages=[{"file": "a.jpg", "kind": "image"}], status=J.AWAITING_CONFIRM,
@@ -514,11 +516,16 @@ def test_popup_content_and_window():
     import importlib.util
     spec = importlib.util.spec_from_file_location("s1h", os.path.join(HERE, "s1", "s1_print_helper.py"))
     h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
-    job = {"job_id": "P1-001", "paper": "A4", "pages": 3, "what": "3 images", "dry_run": False}
+    job = {"job_id": "P1-001", "paper": "A4", "pages": 3, "what": "3 images", "dry_run": False,
+           "orientations": ["portrait", "landscape"], "suggested": "landscape"}
     sp = h.confirm_spec(job, "Canon LBP2900 (Copy 1)")
     blocks = {b["caption"]: b["big"] for b in sp["blocks"]}
     assert blocks["paper size"] == "A4" and blocks["sheets needed"] == "3"          # paper size and page count are shown big
-    assert ("Pages", "3 pages, printed on one side") in sp["rows"] and sp["pill"] is None
+    assert ("Pages", "3 pages, one side") in sp["rows"] and sp["pill"] is None
+    assert sp["orientations"] == ["portrait", "landscape"] and sp["choice"]["orientation"] == "landscape"   # the usual one is pre-selected
+    assert sp["preview_caption"].endswith("page 1 of 3")
+    lst = h.confirm_spec({"job_id": "P1-002", "paper": "A5", "pages": 1, "what": "model list", "orientations": ["portrait"]}, "Canon")
+    assert lst["orientations"] == ["portrait"] and lst["choice"]["orientation"] == "portrait"   # lists: no choice
     one = h.confirm_spec(dict(job, pages=1, dry_run=True), "Canon")
     assert {b["caption"] for b in one["blocks"]} == {"paper size", "sheet needed"} and one["pill"][0].startswith("TEST MODE")
     pr = h.problem_spec(job, "Canon", "Printer is OFFLINE (switched off or cable unplugged)")
@@ -546,15 +553,17 @@ def tk_click_check():
     h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
     job = {"job_id": "P1-001", "paper": "A4", "pages": 3, "what": "3 images", "dry_run": False}
 
-    def probe(root, canvas, hover, click):
+    def probe(root, canvas, hover, click, choose):
         sc = max(1.0, root.winfo_fpixels("1i") / 96.0)
-        x, y = int(210 * sc), int(580 * sc)              # centre of Confirm & Print
+        fit = min(1.0, (root.winfo_screenheight() - 80) / (736.0 * sc))
+        sc *= fit
+        x, y = int(210 * sc), int(680 * sc)              # centre of Confirm & Print
         canvas.event_generate("<Enter>", x=x, y=y)
         canvas.event_generate("<Motion>", x=x, y=y)
         root.update()
         canvas.event_generate("<Button-1>", x=x, y=y)
         canvas.event_generate("<Button-1>", x=x, y=y)     # a double click must be harmless
-    got = h.confirm_popup(job, "Canon", auto=(3000, "CLICK_NOT_RECEIVED"), probe=probe)
+    got, _orient = h.confirm_popup(job, "Canon", auto=(3000, ("CLICK_NOT_RECEIVED", "x")), probe=probe)
     assert got == "CONFIRM", got
     print("CLICK_OK", flush=True)
 
@@ -572,7 +581,7 @@ def tk_window_checks():
         print("NO_DISPLAY"); return
     seen = {}
 
-    def probe(root, canvas, hover, click):
+    def probe(root, canvas, hover, click, choose):
         before = list(canvas.find_all())
         for _ in range(5):
             hover(0); hover(None); hover(1)
@@ -580,10 +589,20 @@ def tk_window_checks():
         seen["fill_changed"] = canvas.itemcget("btn1bg", "fill") == "#F1F5F9"
         hover(0)
         seen["primary_darker"] = canvas.itemcget("btn0bg", "fill") == h.GREEN_HOVER
+        seen["start_sel"] = canvas.itemcget("seg0", "fill")          # portrait starts selected
+        choose("landscape")
+        root.after(150, lambda: finish(root, canvas, click))
+
+    def finish(root, canvas, click):
+        seen["seg_now"] = (canvas.itemcget("seg0", "fill"), canvas.itemcget("seg1", "fill"))
+        seen["preview_items"] = len(canvas.find_withtag("preview"))
         click(0)
-    got = h.confirm_popup(job, "Canon", auto=(4000, "NO_CLICK"), probe=probe)
+    job = dict(job, orientations=["portrait", "landscape"], suggested="portrait")
+    got, orient = h.confirm_popup(job, "Canon", auto=(4000, ("NO_CLICK", "x")), probe=probe)
     assert seen.get("same_items") and seen.get("fill_changed") and seen.get("primary_darker"), seen
-    assert got == "CONFIRM", got
+    assert seen["start_sel"] == "#2563EB" and seen["seg_now"] == ("#FFFFFF", "#2563EB"), seen   # the switch recoloured
+    assert seen["preview_items"] >= 1, seen                                                      # the preview was redrawn
+    assert got == "CONFIRM" and orient == "landscape", (got, orient)
     print("TK_OK", flush=True)
     os._exit(0)
 
@@ -600,12 +619,98 @@ def test_popup_failure_falls_back_to_plain_box():
     h.confirm_popup, h.problem_popup = broken, broken
     job = {"job_id": "P1-001", "paper": "A5", "pages": 2, "what": "model list (127 items)"}
     h.simple_box = lambda text, title, buttons: (boxes.append((text, buttons)), "YES" if buttons == "yesno" else "RETRY")[1]
-    assert h.ask_confirm(job, "Canon") == "CONFIRM"
+    assert h.ask_confirm(dict(job, suggested="landscape"), "Canon") == ("CONFIRM", "landscape")   # usual orientation is kept
     assert h.ask_retry(job, "Canon", "Printer is out of paper") == "RETRY"
     assert "A5" in boxes[0][0] and "2 sheet" in boxes[0][0] and boxes[0][1] == "yesno"
     assert any("tk is broken" in m for m in logged), "the real error must be written to the log"
     h.simple_box = lambda text, title, buttons: "NO"
-    assert h.ask_confirm(job, "Canon") == "CANCEL"      # saying No never prints
+    assert h.ask_confirm(job, "Canon")[0] == "CANCEL"      # saying No never prints
+
+
+def test_landscape_version_and_orientation_learning():
+    d, p, clock, a = setup()
+    try:
+        land = os.path.join(d, "J_landscape.pdf")
+        base = {"sender": "s", "sender_name": "", "kind": "image", "polls": [], "last_msg_at": 1, "printed_at": None, "error": None,
+                "messages": [{"file": "a.jpg", "kind": "image"}], "options": {"paper": "A5"}, "print_file": "x", "pages": 1,
+                "print_file_landscape": land}
+        open(land, "wb").write(b"%PDF-land")
+        open(os.path.join(d, "P.pdf"), "wb").write(b"%PDF-port")
+        base["print_file"] = os.path.join(d, "P.pdf")
+
+        def offer(jid, t):
+            job = dict(base, job_id=jid, status=J.AWAITING_CONFIRM, received_at=t, options=dict(base["options"]))
+            a.jobs.append(job)
+            return a.s1_next("S1", ""), job
+        o, j1 = offer("K1", 1)
+        assert o["orientations"] == ["portrait", "landscape"] and o["suggested"] == "portrait"   # nothing learned yet
+        assert a.s1_file("K1", "portrait") == b"%PDF-port" and a.s1_file("K1", "landscape") == b"%PDF-land"
+        # S1 confirms in landscape three times: the agent remembers
+        for k in range(1, 4):
+            if k > 1:
+                o, j1 = offer("K%d" % k, k)
+            a.s1_status("K%d" % k, "printing", {"orientation": "landscape"})
+            assert a.job("K%d" % k)["options"]["orientation"] == "landscape"
+        o, _ = offer("K9", 9)
+        assert o["suggested"] == "landscape"
+        ev = [l for l in lines(p["audit"]) if l["event"] == "orientation_chosen"]
+        assert ev[0]["changed"] is True and ev[0]["suggested"] == "portrait"          # it logs that you changed it
+        assert ev[-1]["changed"] is False                                             # once learned, landscape was the usual
+        # one portrait choice does not flip the habit; a run of them does
+        a.s1_status("K9", "printing", {"orientation": "portrait"})
+        o, _ = offer("K10", 10)
+        assert o["suggested"] == "landscape"
+        for k in range(11, 16):
+            offer("K%d" % k, k); a.s1_status("K%d" % k, "printing", {"orientation": "portrait"})
+        assert offer("K20", 20)[0]["suggested"] == "portrait"
+        # the habit survives a restart
+        a.tick()
+        b = Agent(p, clock)
+        assert b.usual_orientation("image") == "portrait"
+        # lists have no landscape version: no choice is offered
+        text_job = dict(base, job_id="T1", kind="text", status=J.AWAITING_CONFIRM, received_at=30, print_file_landscape=None,
+                        messages=[{"items": ["a"]}], options={"paper": "A4", "print_type": "Order List"})
+        a.jobs.append(text_job)
+        t = a.s1_next("S1", "")
+        assert t["job_id"] == "T1" and t["orientations"] == ["portrait"] and a.s1_file("T1", "landscape") is None
+    finally:
+        shutil.rmtree(d)
+
+
+def test_landscape_pdf_pages():
+    try:
+        import processing
+        import fitz
+        import numpy as np
+        import cv2
+    except ImportError:
+        print("SKIP landscape pdf (pymupdf/opencv not installed)")
+        return
+    d = tempfile.mkdtemp()
+    try:
+        img = np.full((700, 1000, 3), 70, np.uint8)
+        cv2.rectangle(img, (60, 50), (940, 650), (240, 240, 235), -1)
+        for i in range(8):
+            cv2.putText(img, f"LINE {i} MODEL AB{i}", (100, 120 + i * 60), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (30, 30, 30), 2)
+        src = os.path.join(d, "a.jpg"); cv2.imwrite(src, img)
+        for paper in ("A4", "A5"):
+            port, land = os.path.join(d, paper + "_p.pdf"), os.path.join(d, paper + "_l.pdf")
+            r = processing.build_print_pdf([("image", src)], paper, port, land)
+            pp, lp = fitz.open(port)[0], fitz.open(land)[0]
+            assert pp.rect.height > pp.rect.width and lp.rect.width > lp.rect.height       # a portrait and a landscape sheet
+            w, h = processing.PAPER_PT[paper]
+            assert abs(lp.rect.width - h) < 1 and abs(lp.rect.height - w) < 1
+            assert r["landscape_file"] == land and r["pages"] == 1
+        # a clean text PDF: portrait is the original file, landscape is a turned copy
+        doc = fitz.open(); pg = doc.new_page()
+        for i in range(25):
+            pg.insert_text((60, 60 + i * 28), f"Line {i + 1}: Model RX{200 + i} quantity {i}", fontsize=13)
+        clean = os.path.join(d, "clean.pdf"); doc.save(clean)
+        land = os.path.join(d, "clean_l.pdf")
+        r = processing.build_print_pdf([("pdf", clean)], "A4", os.path.join(d, "unused.pdf"), land)
+        assert r["original_pdf"] == clean and fitz.open(land)[0].rect.width > fitz.open(land)[0].rect.height
+    finally:
+        shutil.rmtree(d)
 
 
 def test_duplicate_message_and_second_instance():

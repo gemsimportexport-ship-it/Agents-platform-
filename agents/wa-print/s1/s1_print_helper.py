@@ -94,13 +94,13 @@ def fetch_next(problem=""):
     return job if code == 200 else None
 
 
-def download_pdf(job_id):
-    code, data = call_retry("GET", "/file/" + urllib.parse.quote(job_id), raw=True, timeout=60)
+def download_pdf(job_id, orientation="portrait"):
+    code, data = call_retry("GET", "/file/%s?o=%s" % (urllib.parse.quote(job_id), orientation), raw=True, timeout=60)
     return data
 
 
-def report_status(job_id, status):
-    return call_retry("POST", "/status/" + urllib.parse.quote(job_id), {"status": status})
+def report_status(job_id, status, **extra):
+    return call_retry("POST", "/status/" + urllib.parse.quote(job_id), dict(extra, status=status))
 
 
 def report_result(job_id, **body):
@@ -117,6 +117,19 @@ def render_pages(pdf_bytes, dpi=RENDER_DPI):
         pix = page.get_pixmap(dpi=dpi, alpha=False)
         out.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
     return out
+
+
+def preview_image(pdf_bytes, dpi=110):
+    """Page 1 of a PDF as a picture (for the popup preview), or None."""
+    try:
+        import fitz
+        from PIL import Image
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        pix = doc[0].get_pixmap(dpi=dpi, alpha=False)
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    except Exception:
+        log("could not make the preview:\n" + traceback.format_exc())
+        return None
 
 
 def fit_box(img_w, img_h, area_w, area_h):
@@ -200,7 +213,7 @@ def wait_for_drain(new_ids):
     return prob or "The printer did not take the job. It may be off or disconnected."
 
 
-def open_dc(paper):
+def open_dc(paper, orientation="portrait"):
     import win32con
     import win32gui
     import win32print
@@ -212,17 +225,17 @@ def open_dc(paper):
     finally:
         win32print.ClosePrinter(h)
     dm.PaperSize = PAPER_CODES.get(paper, 9)
-    dm.Orientation = win32con.DMORIENT_PORTRAIT
+    dm.Orientation = win32con.DMORIENT_LANDSCAPE if orientation == "landscape" else win32con.DMORIENT_PORTRAIT
     dm.Fields |= win32con.DM_PAPERSIZE | win32con.DM_ORIENTATION
     return win32ui.CreateDCFromHandle(win32gui.CreateDC("WINSPOOL", name, dm))
 
 
-def print_images(images, paper, title):
+def print_images(images, paper, title, orientation="portrait"):
     """Print each picture on one sheet of `paper`. Returns '' when handed to the printer, else a problem text."""
     import win32con
     from PIL import ImageWin
     before = {j["JobId"] for j in queue_jobs()}
-    dc = open_dc(paper)
+    dc = open_dc(paper, orientation)
     try:
         aw, ah = dc.GetDeviceCaps(win32con.HORZRES), dc.GetDeviceCaps(win32con.VERTRES)
         dc.StartDoc(title)
@@ -258,6 +271,9 @@ def mix(c1, c2, t):
     return "#%02x%02x%02x" % tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
+_KEEP = []
+
+
 class TkPainter:
     def __init__(self, canvas, scale, family, semibold):
         self.c, self.s, self.family, self.semibold = canvas, scale, family, semibold
@@ -287,9 +303,25 @@ class TkPainter:
         return self.c.create_oval(x1 * s, y1 * s, x2 * s, y2 * s, fill=fill, outline=outline,
                                   width=width * s if outline else 0, tags=(tag,) if tag else ())
 
-    def rect(self, x1, y1, x2, y2, fill):
+    def rect(self, x1, y1, x2, y2, fill="", outline="", tag=None):
         s = self.s
-        return self.c.create_rectangle(x1 * s, y1 * s, x2 * s, y2 * s, fill=fill, outline="")
+        return self.c.create_rectangle(x1 * s, y1 * s, x2 * s, y2 * s, fill=fill, outline=outline,
+                                       tags=(tag,) if tag else ())
+
+    def image(self, img, x, y, w, h, tag=None):
+        """Draw a PIL picture. The Tk image objects are kept for the life of the process: letting them
+        be cleaned up while the window is closing is what corrupts Tk's memory."""
+        import base64
+        import io
+        import tkinter as tk
+        from PIL import Image
+        im = img.resize((max(1, int(w * self.s)), max(1, int(h * self.s))), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        photo = tk.PhotoImage(master=self.c, data=base64.b64encode(buf.getvalue()))
+        _KEEP.append(photo)
+        del _KEEP[:-40]
+        return self.c.create_image(x * self.s, y * self.s, anchor="nw", image=photo, tags=(tag,) if tag else ())
 
     def line(self, x1, y1, x2, y2, color, width=1):
         s = self.s
@@ -307,10 +339,10 @@ class TkPainter:
 
 class PilPainter:
     """Draws the same layout into a picture (for design checks)."""
-    def __init__(self, scale=1.5):
+    def __init__(self, scale=1.5, height=None):
         from PIL import Image, ImageDraw
         self.s = scale
-        self.im = Image.new("RGB", (int(W_LOGICAL * scale), int(H_LOGICAL * scale)), "#EEF1F6")
+        self.im = Image.new("RGB", (int(W_LOGICAL * scale), int((height or H_LOGICAL) * scale)), "#EEF1F6")
         self.d = ImageDraw.Draw(self.im)
         self._f = {}
 
@@ -338,9 +370,14 @@ class PilPainter:
         s = self.s
         self.d.ellipse([x1 * s, y1 * s, x2 * s, y2 * s], fill=fill or None, outline=outline or None, width=int(width * s) if outline else 0)
 
-    def rect(self, x1, y1, x2, y2, fill):
+    def rect(self, x1, y1, x2, y2, fill="", outline="", tag=None):
         s = self.s
-        self.d.rectangle([x1 * s, y1 * s, x2 * s, y2 * s], fill=fill)
+        self.d.rectangle([x1 * s, y1 * s, x2 * s, y2 * s], fill=fill or None, outline=outline or None)
+
+    def image(self, img, x, y, w, h, tag=None):
+        from PIL import Image
+        s = self.s
+        self.im.paste(img.resize((max(1, int(w * s)), max(1, int(h * s))), Image.LANCZOS), (int(x * s), int(y * s)))
 
     def line(self, x1, y1, x2, y2, color, width=1):
         s = self.s
@@ -362,8 +399,101 @@ def button_fill(spec, kind, hovered):
     return "#F1F5F9" if hovered else "#FFFFFF"
 
 
+def draw_buttons(p, spec, hover, y1, y2):
+    for i, (label, value, kind) in enumerate(spec["buttons"]):
+        x1, x2 = spec["button_x"][i]
+        tag = "btn%d" % i
+        h = hover == i
+        if kind == "primary":
+            p.rrect(x1, y1, x2, y2, 16, fill=button_fill(spec, kind, h), tag=tag)
+            p.text((x1 + x2) / 2, (y1 + y2) / 2, label, 20, "#FFFFFF", "bold", "center", tag=tag)
+        else:
+            p.rrect(x1, y1, x2, y2, 16, fill=button_fill(spec, kind, h), outline="#CBD5E1", width=2, tag=tag)
+            p.text((x1 + x2) / 2, (y1 + y2) / 2, label, 20, "#475569", "semibold", "center", tag=tag)
+
+
+PREVIEW_BOX = (60, 172, 306, 414)
+SEG_X = [(338, 460), (470, 592)]
+SEG_Y = (296, 342)
+SEG_NAMES = {"portrait": "Portrait", "landscape": "Landscape"}
+
+
+def seg_style(spec, i):
+    """(fill, outline, text colour) of orientation button i."""
+    chosen = spec["choice"]["orientation"] == spec["orientations"][i]
+    return ("#2563EB", "#2563EB", "#FFFFFF") if chosen else ("#FFFFFF", "#CBD5E1", "#475569")
+
+
+def draw_preview(p, spec):
+    """The page as it will print, in the chosen orientation (page 1)."""
+    x1, y1, x2, y2 = PREVIEW_BOX
+    img = (spec.get("previews") or {}).get(spec["choice"]["orientation"])
+    if img is None:
+        p.text((x1 + x2) / 2, (y1 + y2) / 2, "Preview not available", 13, "#94A3B8", "normal", "center", tag="preview")
+        return
+    iw, ih = img.size
+    sc = min((x2 - x1) / iw, (y2 - y1) / ih)
+    w, h = iw * sc, ih * sc
+    x, y = (x1 + x2) / 2 - w / 2, (y1 + y2) / 2 - h / 2
+    p.rect(x + 4, y + 4, x + w + 4, y + h + 4, "#CBD5E1", tag="preview")      # soft shadow
+    p.image(img, x, y, w, h, tag="preview")
+    p.rect(x, y, x + w, y + h, "", "#94A3B8", tag="preview")                  # thin page border
+
+
+def draw_confirm(p, spec, hover=None):
+    top, bottom = spec["accent"]
+    H = spec["height"]
+    p.rect(0, 0, W_LOGICAL, H, "#EEF1F6")
+    p.gradient(0, 0, W_LOGICAL, 140, top, bottom)
+    p.oval(28, 34, 88, 94, fill="#FFFFFF")
+    p.rrect(40, 58, 76, 78, 5, fill=top)
+    p.rrect(47, 45, 69, 61, 2, fill="#FFFFFF", outline=top, width=2)
+    p.rrect(47, 70, 69, 84, 2, fill="#FFFFFF", outline=top, width=2)
+    p.text(108, 52, spec["title"], 28, "#FFFFFF", "bold")
+    p.text(108, 88, spec["subtitle"], 14, "#DBEAFE")
+    if spec.get("pill"):
+        txt, bg, fg = spec["pill"]
+        p.rrect(404, 24, 616, 52, 14, fill=bg)
+        p.text(510, 38, txt, 12, fg, "bold", "center")
+    p.rrect(22, 112, 618, 628, 20, fill="#FFFFFF", outline="#E2E8F0")
+    p.text(48, 142, "PLEASE LOAD", 12, "#64748B", "bold")
+    # preview of the printed page
+    p.rrect(48, 160, 318, 446, 16, fill="#F8FAFC", outline="#E2E8F0")
+    draw_preview(p, spec)
+    p.text(183, 432, spec["preview_caption"], 12, "#64748B", "normal", "center")
+    # paper size and number of sheets
+    for (x1, x2), b in zip(((338, 460), (470, 592)), spec["blocks"]):
+        p.rrect(x1, 160, x2, 256, 16, fill=b["fill"], outline=b["outline"], width=2)
+        p.text((x1 + x2) / 2, 198, b["big"], 44, b["color"], "bold", "center")
+        p.text((x1 + x2) / 2, 238, b["caption"], 12, b["color"], "semibold", "center")
+    # page orientation
+    p.text(338, 280, "PAGE ORIENTATION", 12, "#64748B", "bold")
+    if len(spec["orientations"]) > 1:
+        for i, o in enumerate(spec["orientations"]):
+            fill, outline, txt = seg_style(spec, i)
+            x1, x2 = SEG_X[i]
+            p.rrect(x1, SEG_Y[0], x2, SEG_Y[1], 12, fill=fill, outline=outline, width=2, tag="seg%d" % i)
+            p.text((x1 + x2) / 2, (SEG_Y[0] + SEG_Y[1]) / 2, SEG_NAMES[o], 16, txt, "semibold", "center", tag="seg%dtxt" % i)
+        p.text(338, 362, "Your usual: %s" % SEG_NAMES[spec["suggested"]], 13, "#334155", "semibold")
+        p.text(338, 384, "Tap the other one to change it", 12, "#94A3B8")
+    else:
+        p.text(338, 318, "Portrait", 16, "#334155", "semibold")
+        p.text(338, 342, "Lists always print portrait", 12, "#94A3B8")
+    p.line(48, 462, 592, 462, "#E2E8F0")
+    y = 490
+    for label, value in spec["rows"]:
+        p.text(48, y, label, 13, "#64748B", "bold")
+        p.text(160, y, value, 16, "#0F172A", "semibold")
+        y += 34
+    p.oval(48, 590, 58, 600, fill="#F59E0B")
+    p.text(68, 595, spec["waiting"], 13, "#64748B", "normal", tag="waiting")
+    draw_buttons(p, spec, hover, 648, 712)
+
+
 def draw_dialog(p, spec, hover=None):
-    """Lay out the whole popup. Coordinates are logical (640 x 640); the painter scales them."""
+    """Lay out the whole popup. Coordinates are logical (640 wide); the painter scales them."""
+    if spec.get("kind") == "confirm":
+        return draw_confirm(p, spec, hover)
     top, bottom = spec["accent"]
     p.rect(0, 0, W_LOGICAL, H_LOGICAL, "#EEF1F6")
     p.gradient(0, 0, W_LOGICAL, 140, top, bottom)
@@ -399,40 +529,36 @@ def draw_dialog(p, spec, hover=None):
     if spec.get("waiting") is not None:
         p.oval(48, 492, 58, 502, fill="#F59E0B")
         p.text(68, 497, spec["waiting"], 13, "#64748B", "normal", tag="waiting")
-    # buttons
-    for i, (label, value, kind) in enumerate(spec["buttons"]):
-        x1, x2 = spec["button_x"][i]
-        tag = "btn%d" % i
-        h = hover == i
-        if kind == "primary":
-            p.rrect(x1, 548, x2, 612, 16, fill=button_fill(spec, kind, h), tag=tag)
-            p.text((x1 + x2) / 2, 580, label, 20, "#FFFFFF", "bold", "center", tag=tag)
-        else:
-            p.rrect(x1, 548, x2, 612, 16, fill=button_fill(spec, kind, h), outline="#CBD5E1", width=2, tag=tag)
-            p.text((x1 + x2) / 2, 580, label, 20, "#475569", "semibold", "center", tag=tag)
+    draw_buttons(p, spec, hover, 548, 612)
 
 
 def plural(n, word):
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
 
-def confirm_spec(job, printer):
+def confirm_spec(job, printer, previews=None):
+    """previews: {"portrait": PIL image, "landscape": PIL image} of page 1 (or None)."""
     pages = int(job.get("pages") or 1)
     paper = job["paper"]
     test = bool(job.get("dry_run"))
+    orientations = [o for o in (job.get("orientations") or ["portrait"]) if o in SEG_NAMES] or ["portrait"]
+    suggested = job.get("suggested") if job.get("suggested") in orientations else orientations[0]
+    previews = previews or {}
     return {
+        "kind": "confirm", "height": 736,
         "title": "Print Job Ready", "subtitle": "%s   \u2022   %s" % (job["job_id"], job.get("what", "")),
         "accent": ("#1E3A8A", "#2563EB"),
         "pill": ("TEST MODE: nothing will print", "#FEF3C7", "#92400E") if test else None,
-        "card_label": "PLEASE LOAD",
         "blocks": [
-            {"x1": 48, "x2": 300, "fill": "#ECFDF5", "outline": "#34D399", "big": paper, "color": "#047857", "size": 72,
-             "caption": "paper size"},
-            {"x1": 320, "x2": 592, "fill": "#EFF6FF", "outline": "#93C5FD", "big": str(pages), "color": "#1D4ED8", "size": 72,
+            {"fill": "#ECFDF5", "outline": "#34D399", "big": paper, "color": "#047857", "caption": "paper size"},
+            {"fill": "#EFF6FF", "outline": "#93C5FD", "big": str(pages), "color": "#1D4ED8",
              "caption": "sheet%s needed" % ("" if pages == 1 else "s")},
         ],
+        "orientations": orientations, "suggested": suggested, "choice": {"orientation": suggested},
+        "previews": previews,
+        "preview_caption": "Preview   \u2022   page 1 of %d" % pages,
         "rows": [("Printer", printer), ("Content", job.get("what", "")),
-                 ("Pages", "%s, printed on one side" % plural(pages, "page")), ("Job ID", job["job_id"])],
+                 ("Pages", "%s, one side" % plural(pages, "page"))],
         "waiting": "Waiting for your confirmation   0:00",
         "buttons": [("Confirm & Print", "CONFIRM", "primary"), ("Cancel", "CANCEL", "secondary")],
         "button_x": [(22, 400), (420, 618)],
@@ -456,14 +582,15 @@ def problem_spec(job, printer, problem):
 
 
 def render_preview(spec, path, hover=None):
-    p = PilPainter()
+    p = PilPainter(height=spec.get("height"))
     draw_dialog(p, spec, hover)
     p.im.save(path)
 
 
 def dialog(spec, auto=None, probe=None):
-    """Show the popup above everything. Returns the button value.
-    auto=(ms, value) and probe=fn(root, canvas, hover, click) are only for tests."""
+    """Show the popup above everything. Returns the button value (the chosen orientation, if the popup
+    has that choice, is left in spec["choice"]).
+    auto=(ms, value) and probe=fn(root, canvas, hover, click, choose) are only for tests."""
     import tkinter as tk
     import tkinter.font as tkfont
     try:
@@ -478,12 +605,17 @@ def dialog(spec, auto=None, probe=None):
     fam = set(tkfont.families(root))
     family = next((f for f in FONT_CANDIDATES if f in fam), "Arial")
     semibold = "Segoe UI Semibold" if "Segoe UI Semibold" in fam else None
-    w, h = int(W_LOGICAL * scale), int(H_LOGICAL * scale)
+    height = spec.get("height", H_LOGICAL)
+    w, h = int(W_LOGICAL * scale), int(height * scale)
+    # never taller than the screen: shrink everything together when the screen is small
+    fit = min(1.0, (root.winfo_screenheight() - 80) / float(h))
+    scale, w, h = scale * fit, int(w * fit), int(h * fit)
     root.geometry("%dx%d+%d+%d" % (w, h, (root.winfo_screenwidth() - w) // 2, max(10, (root.winfo_screenheight() - h) // 3)))
     canvas = tk.Canvas(root, width=w, height=h, highlightthickness=0, bd=0, bg="#EEF1F6")
     canvas.pack()
     painter = TkPainter(canvas, scale, family, semibold)
     state = {"hover": None, "value": None, "t0": time.time(), "timer": None}
+    choices = spec.get("orientations") or []
 
     def bind_buttons():
         for i, (_, value, _k) in enumerate(spec["buttons"]):
@@ -493,6 +625,12 @@ def dialog(spec, auto=None, probe=None):
             # Never destroy the window inside its own click handler: Tk is still using it and its memory
             # gets corrupted ("alloc: invalid block", the helper dies). Close a moment later instead.
             canvas.tag_bind(tag, "<Button-1>", lambda e, v=value: root.after(40, lambda: close(v)))
+        if len(choices) > 1:
+            for i, o in enumerate(choices):
+                for tag in ("seg%d" % i, "seg%dtxt" % i):
+                    canvas.tag_bind(tag, "<Button-1>", lambda e, o=o: choose(o))
+                    canvas.tag_bind(tag, "<Enter>", lambda e: canvas.configure(cursor="hand2"))
+                    canvas.tag_bind(tag, "<Leave>", lambda e: canvas.configure(cursor=""))
 
     def hover(i):
         """Recolour the button under the pointer. Nothing is deleted or redrawn, so the button
@@ -503,6 +641,22 @@ def dialog(spec, auto=None, probe=None):
         canvas.configure(cursor="hand2" if i is not None else "")
         for j, (_, _v, kind) in enumerate(spec["buttons"]):
             canvas.itemconfigure("btn%dbg" % j, fill=button_fill(spec, kind, j == i))
+
+    def choose(o):
+        """Switch between portrait and landscape: new preview and recoloured buttons. Only the
+        preview is redrawn (never the clicked button), and a moment later, outside the click."""
+        if o not in choices or spec["choice"]["orientation"] == o:
+            return
+        spec["choice"]["orientation"] = o
+        root.after(10, refresh_orientation)
+
+    def refresh_orientation():
+        canvas.delete("preview")
+        draw_preview(painter, spec)
+        for i in range(len(choices)):
+            fill, outline, txt = seg_style(spec, i)
+            canvas.itemconfigure("seg%d" % i, fill=fill, outline=outline)
+            canvas.itemconfigure("seg%dtxt" % i, fill=txt)
 
     def tick():
         if spec.get("waiting") is not None:
@@ -542,13 +696,16 @@ def dialog(spec, auto=None, probe=None):
     if auto:
         root.after(auto[0], lambda: close(auto[1]))
     if probe:
-        root.after(200, lambda: probe(root, canvas, hover, lambda i: close(spec["buttons"][i][1])))
+        root.after(200, lambda: probe(root, canvas, hover, lambda i: close(spec["buttons"][i][1]), choose))
     root.mainloop()
     return state["value"]
 
 
-def confirm_popup(job, printer, auto=None, probe=None):
-    return dialog(confirm_spec(job, printer), auto, probe)
+def confirm_popup(job, printer, previews=None, auto=None, probe=None):
+    """Shows the popup. Returns (CONFIRM or CANCEL, the orientation that was selected)."""
+    spec = confirm_spec(job, printer, previews)
+    value = dialog(spec, auto, probe)
+    return value, spec["choice"]["orientation"]
 
 
 def problem_popup(job, printer, problem, auto=None):
@@ -564,15 +721,18 @@ def simple_box(text, title, buttons):
     return {6: "YES", 7: "NO", 4: "RETRY", 2: "CANCEL"}.get(res, "CANCEL")
 
 
-def ask_confirm(job, printer):
-    """Show the Print Job popup. If it cannot open, log why and use the plain box instead."""
+def ask_confirm(job, printer, previews=None):
+    """Show the Print Job popup. Returns (CONFIRM or CANCEL, orientation). If the popup cannot open,
+    log why and use the plain box instead (with the usual orientation)."""
     try:
-        return confirm_popup(job, printer)
+        return confirm_popup(job, printer, previews)
     except Exception:
         log("modern popup failed, using plain box:\n" + traceback.format_exc())
-        text = ("Please load %s paper\n%s sheet(s) needed  (%s)\n\nPrinter: %s\nJob: %s\n\nPrint now?"
-                % (job["paper"], job.get("pages", "?"), job.get("what", ""), printer, job["job_id"]))
-        return "CONFIRM" if simple_box(text, "Print Job Ready - " + job["job_id"], "yesno") == "YES" else "CANCEL"
+        usual = job.get("suggested") or "portrait"
+        text = ("Please load %s paper\n%s sheet(s) needed  (%s)\nPage: %s\n\nPrinter: %s\nJob: %s\n\nPrint now?"
+                % (job["paper"], job.get("pages", "?"), job.get("what", ""), usual, printer, job["job_id"]))
+        ok = simple_box(text, "Print Job Ready - " + job["job_id"], "yesno") == "YES"
+        return ("CONFIRM" if ok else "CANCEL"), usual
 
 
 def ask_retry(job, printer, problem):
@@ -586,37 +746,47 @@ def ask_retry(job, printer, problem):
 
 # ---------------------------------------------------------------- one job
 def run_job(job):
-    """Show the popup, print after CONFIRM, report back. Never raises."""
+    """Show the popup (with a preview), print after CONFIRM in the chosen orientation, report back. Never raises."""
     jid = job["job_id"]
     try:
         printer = printer_name()
     except Exception as e:
         printer = "(unknown: %s)" % e
-    if ask_confirm(job, printer) != "CONFIRM":
+    # fetch the pages in each orientation first: the popup shows them and the print uses the chosen one
+    pdfs, previews = {}, {}
+    for o in (job.get("orientations") or ["portrait"]):
+        try:
+            pdfs[o] = download_pdf(jid, o)
+            previews[o] = preview_image(pdfs[o])
+        except Exception as e:
+            log("%s could not fetch the %s pages: %r" % (jid, o, e))
+    answer, orientation = ask_confirm(job, printer, previews)
+    if answer != "CONFIRM":
         log("%s cancelled on S1" % jid)
         report_result(jid, ok=False, cancelled=True)
         return
     try:
         try:
-            report_status(jid, "printing")      # information only: a slow reply must not stop the print
+            report_status(jid, "printing", orientation=orientation)   # the VPS learns your choice
         except Exception as e:
             log("%s could not report 'printing' (%s); printing anyway" % (jid, e))
         if job.get("dry_run"):
-            log("%s dry run: not printed" % jid)
+            log("%s dry run: not printed (%s)" % (jid, orientation))
             report_result(jid, ok=True, dry_run=True)
             return
-        images = render_pages(download_pdf(jid))
+        data = pdfs.get(orientation) or download_pdf(jid, orientation)
+        images = render_pages(data)
         while True:
             problem = printer_problem()
             if not problem:
-                problem = print_images(images, job["paper"], "WhatsApp print %s" % jid)
+                problem = print_images(images, job["paper"], "WhatsApp print %s" % jid, orientation)
             if not problem:
                 break
             log("%s problem: %s" % (jid, problem))
             if ask_retry(job, printer, problem) != "RETRY":
                 report_result(jid, ok=False, error=problem)
                 return
-        log("%s printed" % jid)
+        log("%s printed (%s)" % (jid, orientation))
         report_result(jid, ok=True)
     except Exception as e:
         log("%s FAILED: %r\n%s" % (jid, e, traceback.format_exc()))
@@ -629,7 +799,7 @@ def run_job(job):
 def main():
     global CFG
     CFG = load_cfg()
-    log("S1 print helper started (popup v3), server %s" % CFG["url"])
+    log("S1 print helper started (popup v4), server %s" % CFG["url"])
     last_err = ""
     while True:
         try:

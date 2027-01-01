@@ -7,9 +7,9 @@ from every other service on the VPS.
 
   GET  /ping
   GET  /next?worker=S1&problem=<text>   -> the next job to show on S1 (204 when none)
-  GET  /file/<job_id>                   -> the PDF to print
+  GET  /file/<job_id>?o=portrait|landscape -> the PDF to print
   GET  /helper                          -> the current S1 helper program (so S1 can install/update itself)
-  POST /status/<job_id>   {"status": "printing"}
+  POST /status/<job_id>   {"status": "printing", "orientation": "portrait"|"landscape"}
   POST /result/<job_id>   {"ok": true} | {"ok": false, "error": "...", "cancelled": false}
 """
 import hmac
@@ -65,7 +65,8 @@ def make_server(agent, host, port, token):
                         return self._send(200, f.read(), "text/x-python")
                 if u.path.startswith("/file/"):
                     with agent.lock:
-                        data = agent.s1_file(u.path[len("/file/"):])
+                        orient = parse_qs(u.query).get("o", ["portrait"])[0]
+                        data = agent.s1_file(u.path[len("/file/"):], orient)
                     return self._send(200, data, "application/pdf") if data is not None else self._send(404, {"error": "no file"})
             except Exception as e:
                 return self._send(500, {"error": repr(e)})
@@ -79,7 +80,7 @@ def make_server(agent, host, port, token):
             try:
                 with agent.lock:
                     if u.path.startswith("/status/"):
-                        ok = agent.s1_status(u.path[len("/status/"):], body.get("status", ""))
+                        ok = agent.s1_status(u.path[len("/status/"):], body.get("status", ""), body)
                     elif u.path.startswith("/result/"):
                         ok = agent.s1_result(u.path[len("/result/"):], body)
                     else:
