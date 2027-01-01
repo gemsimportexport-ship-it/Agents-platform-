@@ -677,6 +677,55 @@ def test_landscape_version_and_orientation_learning():
         shutil.rmtree(d)
 
 
+def _paper_scene(kind):
+    """A synthetic photo of one sheet of paper, with the exact corners of the sheet. Returns (photo, corners)."""
+    import numpy as np, cv2
+    rng = np.random.RandomState(7)
+    W, H = 880, 1240                                                        # the sheet itself (A-series shape)
+    color = {"white": (245, 243, 238), "pink": (205, 190, 250)}[kind.split("-")[0]]
+    sheet = np.full((H, W, 3), color, np.uint8)
+    for i in range(22):
+        cv2.putText(sheet, f"{i + 1}. MODEL AB{100 + i}  QTY {i * 3}  Rs {120 * (i + 1)}", (60, 90 + i * 52),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.95, (40, 40, 60), 2)
+    cv2.putText(sheet, "LAST LINE OF THE PAGE", (60, H - 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (30, 30, 30), 3)
+    if kind.endswith("dark"):                                               # tilted on a dark textured desk
+        bg = np.clip(rng.normal(60, 18, (1500, 1200, 3)), 0, 255).astype(np.uint8)
+        dst = np.float32([[170, 140], [1040, 200], [990, 1380], [120, 1300]])
+    else:                                                                   # fills the photo: touches its edges
+        bg = np.clip(rng.normal(215, 6, (1400, 1000, 3)), 0, 255).astype(np.uint8)
+        dst = np.float32([[5, 0], [995, 12], [990, 1395], [0, 1390]])
+    M = cv2.getPerspectiveTransform(np.float32([[0, 0], [W, 0], [W, H], [0, H]]), dst)
+    warp = cv2.warpPerspective(sheet, M, (bg.shape[1], bg.shape[0]))
+    mask = cv2.warpPerspective(np.full((H, W), 255, np.uint8), M, (bg.shape[1], bg.shape[0]))
+    bg[mask > 0] = warp[mask > 0]
+    return bg, dst
+
+
+def test_finds_the_whole_sheet():
+    try:
+        import processing
+        import cv2
+        import numpy as np
+    except ImportError:
+        print("SKIP paper finder (opencv not installed)")
+        return
+    for kind in ("white-dark", "pink-dark", "white-edge"):
+        photo, corners = _paper_scene(kind)
+        q = processing.find_document(photo)
+        if kind == "white-edge":
+            # the sheet fills the whole photo: nothing to cut away, the whole photo is the page
+            assert q is None or processing.quad_iou(q, corners) >= 0.93, kind
+        else:
+            assert q is not None, kind
+            iou = processing.quad_iou(q, corners)
+            assert iou >= 0.93, (kind, round(iou, 3))                    # the whole sheet, not a part of it
+        gray, steps = processing.scan_image(photo)
+        assert gray.shape[0] > gray.shape[1]                              # a portrait sheet stays portrait
+        assert not any("writing cropped" in x for x in steps)            # never cropped down to the writing
+        # the last line of the page is still there: the bottom strip of the scan has ink
+        assert (gray[-int(gray.shape[0] * 0.08):, :] < 110).sum() > 200, kind
+
+
 def test_landscape_pdf_pages():
     try:
         import processing

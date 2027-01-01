@@ -166,10 +166,114 @@ def find_by_lines(bgr, min_score=0.35):
     return q / scale
 
 
-def find_document(bgr, with_name=False):
-    """4 corners of the paper, or None when no clear paper is found."""
+def find_by_grabcut(bgr, side=560):
+    """The whole sheet, even when it is not white (pink bills) or runs to the edge of the photo.
+    grabCut cuts out the main object: the middle of the photo is certainly paper, the outer frame is
+    only probably background. The four corners come from the outline of that object."""
     h, w = bgr.shape[:2]
-    for name, finder in (("edges", find_by_edges), ("lines", find_by_lines), ("brightness", find_by_brightness)):
+    sc = min(1.0, side / float(max(h, w)))
+    small = cv2.resize(bgr, (max(8, int(w * sc)), max(8, int(h * sc))), interpolation=cv2.INTER_AREA)
+    H, W = small.shape[:2]
+    m = np.full((H, W), cv2.GC_PR_BGD, np.uint8)
+    m[int(H * 0.02):int(H * 0.98), int(W * 0.02):int(W * 0.98)] = cv2.GC_PR_FGD
+    cy, cx, ch, cw = H // 2, W // 2, int(H * 0.15), int(W * 0.15)
+    m[cy - ch:cy + ch, cx - cw:cx + cw] = cv2.GC_FGD
+    try:
+        cv2.grabCut(small, m, None, np.zeros((1, 65)), np.zeros((1, 65)), 6, cv2.GC_INIT_WITH_MASK)
+    except cv2.error:
+        return None
+    fg = ((m == cv2.GC_FGD) | (m == cv2.GC_PR_FGD)).astype(np.uint8) * 255
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, ((max(5, W // 40) | 1),) * 2)
+    fg = cv2.morphologyEx(cv2.morphologyEx(fg, cv2.MORPH_OPEN, k), cv2.MORPH_CLOSE, k)
+    cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)
+    hull, ca = cv2.convexHull(c), cv2.contourArea(c)
+    quad = None
+    for eps in (0.01, 0.015, 0.02, 0.03, 0.04):
+        ap = cv2.approxPolyDP(hull, eps * cv2.arcLength(hull, True), True)
+        if len(ap) == 4:
+            quad = ap.reshape(4, 2).astype("float32")
+            break
+    if quad is None:
+        quad = cv2.boxPoints(cv2.minAreaRect(hull)).astype("float32")
+    quad = _order(quad)
+    qa = cv2.contourArea(quad)
+    frac = qa / float(W * H)
+    if not (0.25 < frac < 0.97) or ca / max(qa, 1.0) < 0.85:
+        return None          # the whole photo, a sliver, or a ragged shape: not a sheet of paper
+    return quad / sc
+
+
+def side_support(bgr, quad, samples=40, patch=6, min_diff=12):
+    """How much of each side of the outline is a real paper edge: the colour just inside differs from
+    the colour just outside. The median of a small patch is used, so thin ink strokes do not count as
+    an edge. A side that runs along the photo's own border counts as supported (nothing lies beyond it).
+    Returns four values between 0 and 1. A cut through the middle of a sheet scores near 0."""
+    h, w = bgr.shape[:2]
+    d = max(8, int(0.02 * min(h, w)))
+    q = np.asarray(quad, "float32")
+    c = q.mean(axis=0)
+    out = []
+    for i in range(4):
+        a, b = q[i], q[(i + 1) % 4]
+        t = b - a
+        n = np.array([t[1], -t[0]]) / (np.linalg.norm(t) + 1e-6)
+        if np.dot(n, a - c) < 0:
+            n = -n                                   # n points away from the middle of the outline
+        ok = 0
+        for f in np.linspace(0.08, 0.92, samples):
+            p0 = a + t * f
+            pin, pout = p0 - n * d, p0 + n * d
+            if not (0 <= pout[0] < w and 0 <= pout[1] < h):
+                ok += 1                              # beyond the photo: the sheet runs to the edge here
+                continue
+            if not (0 <= pin[0] < w and 0 <= pin[1] < h):
+                continue
+
+            def med(pt):
+                x, y = int(pt[0]), int(pt[1])
+                return np.median(bgr[max(0, y - patch):y + patch + 1, max(0, x - patch):x + patch + 1].reshape(-1, 3), axis=0)
+            if np.abs(med(pin) - med(pout)).max() >= min_diff:
+                ok += 1
+        out.append(ok / float(samples))
+    return out
+
+
+def quad_is_real(bgr, quad, need=0.5):
+    """True when every side of the outline is mostly a real edge (at most one may be weak)."""
+    sup = sorted(side_support(bgr, quad))
+    return sup[1] >= need and sup[0] >= 0.25
+
+
+def quad_iou(q1, q2):
+    a, b = np.asarray(q1, "float32"), np.asarray(q2, "float32")
+    inter, _ = cv2.intersectConvexConvex(a, b)
+    union = cv2.contourArea(a) + cv2.contourArea(b) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def find_document(bgr, with_name=False):
+    """4 corners of the whole sheet of paper, or None when none is found (the full photo is then used).
+    grabCut sees the whole sheet (any colour, even touching the photo's edge); the edge finder gives
+    sharper corners when it agrees with it; the line and brightness finders are the fallbacks."""
+    h, w = bgr.shape[:2]
+    cv2.setRNGSeed(12345)                      # grabCut starts from random guesses: same photo, same result
+    g = find_by_grabcut(bgr)
+    if g is not None and not quad_is_real(bgr, g):
+        g = None                               # its outline cuts through the paper instead of following its edge
+    e = find_by_edges(bgr)
+    if e is not None and hugs_frame(e, w, h):
+        e = None
+    if g is not None and e is not None:
+        q, name = (e, "edges") if quad_iou(g, e) >= 0.85 else (g, "grabcut")
+        return (q, name) if with_name else q
+    if g is not None:
+        return (g, "grabcut") if with_name else g
+    if e is not None:
+        return (e, "edges") if with_name else e
+    for name, finder in (("lines", find_by_lines), ("brightness", find_by_brightness)):
         q = finder(bgr)
         if q is not None and not hugs_frame(q, w, h):
             return (q, name) if with_name else q
@@ -314,11 +418,7 @@ def scan_image(bgr, find_paper=True):
         gray[:, :b] = 255
         gray[:, -b:] = 255
     steps.append("shadows removed, black and white, high contrast")
-    if find_paper:   # photos only: PDF pages keep their own layout
-        gray, trimmed = trim_to_content(gray)
-        if trimmed:
-            steps.append("blank paper around the writing cropped")
-    return gray, steps
+    return gray, steps        # the WHOLE sheet, like a camera scanner: never cropped to the writing
 
 
 # ---------------------------------------------------------------- pdf checks
